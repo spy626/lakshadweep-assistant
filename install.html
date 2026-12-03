@@ -1,0 +1,155 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Install — Lakshadweep Assistant</title>
+<style>
+  * { box-sizing: border-box; }
+  body {
+    font: 15px/1.5 system-ui, -apple-system, sans-serif;
+    margin: 0; padding: 20px 16px 40px;
+    background: #0e1621; color: #eaf0f6;
+  }
+  h1 { font-size: 22px; margin: 0 0 6px; }
+  .sub { color: #93a7b8; font-size: 13px; margin-bottom: 20px; }
+  .card {
+    background: #16222f; border: 1px solid #233345; border-radius: 14px;
+    padding: 16px; margin-bottom: 14px;
+  }
+  .card h2 { font-size: 16px; margin: 0 0 8px; }
+  .card p { margin: 6px 0; color: #b9c9d6; font-size: 14px; }
+  a.btn, button.btn {
+    display: block; width: 100%; text-align: center; text-decoration: none;
+    padding: 14px; border: 0; border-radius: 10px; margin-top: 12px;
+    font-weight: 700; font-size: 15px; cursor: pointer; touch-action: manipulation;
+  }
+  .primary { background: #0b8f74; color: #fff; }
+  .secondary { background: #22384c; color: #eaf0f6; }
+  .ok { background: #1c7a3f; color: #fff; }
+  code {
+    background: #0a1119; padding: 3px 7px; border-radius: 6px;
+    font-size: 13px; word-break: break-all; color: #8fd7ff;
+  }
+  ol, ul { margin: 8px 0; padding-left: 20px; color: #c6d5e2; font-size: 14px; }
+  li { margin: 5px 0; }
+  .note { font-size: 13px; color: #ffca7a; margin-top: 10px; }
+  #toast {
+    position: fixed; left: 50%; bottom: 22px; transform: translateX(-50%);
+    background: #0b8f74; color: #fff; padding: 10px 18px; border-radius: 24px;
+    font-weight: 700; font-size: 14px; opacity: 0; transition: opacity .25s;
+    pointer-events: none; z-index: 99;
+  }
+</style>
+</head>
+<body>
+  <h1>⚓ Install Page</h1>
+  <div class="sub">Lakshadweep Booking Assistant · Firefox + Tampermonkey</div>
+
+  <div class="card">
+    <h2>Step 1 — Yeh page Firefox mein khola hai na?</h2>
+    <p>Install sirf <b>Firefox</b> mein hota hai (jisme Tampermonkey hai).
+      Chrome / WhatsApp browser mein link kholega to sirf file download hogi, kuch nahi hoga.</p>
+    <p class="note">Public link (kisi bhi phone se, kabhi bhi):
+      <br><code>https://spy626.github.io/lakshadweep-assistant/install.html</code></p>
+  </div>
+
+  <div class="card">
+    <h2>Step 2 — Tampermonkey install karo</h2>
+    <ol>
+      <li>Firefox menu (⋮) → <b>Add-ons</b></li>
+      <li><b>Tampermonkey</b> search karke install karo</li>
+      <li>Firefox mein <code>https://lakshadweep.irctc.co.in</code> kholo — ⚓ bubble dikhna chahiye</li>
+    </ol>
+  </div>
+
+  <div class="card">
+    <h2>Step 3 — Script install karo</h2>
+    <p>Upar wala link kholke Tampermonkey ko trigger karo:</p>
+    <a class="btn primary" href="lakshadweep-assistant.user.js">⬇️ Install Script (link kholo)</a>
+    <p class="note">Agar browser sirf text dikhaye aur Tampermonkey prompt na aaye, toh neeche ke 2 fallback use karo.</p>
+    <button class="btn secondary" id="copyUrl">📋 Copy URL (Install from URL ke liye)</button>
+    <button class="btn secondary" id="copyScript">📋 Copy Script Text (paste karne ke liye)</button>
+    <div id="fallback" style="display:none">
+      <ol>
+        <li>Tampermonkey khola → Dashboard → <b>+ Create a new script</b></li>
+        <li>Box ke andar <b>long-press → Paste</b> karo (pura script aa jayega)</li>
+        <li><b>Ctrl+S / menu → Save</b> → Install ho gaya</li>
+      </ol>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2>Ya yeh karo</h2>
+    <ol>
+      <li>Tampermonkey → menu (⋮) → <b>Utilities</b></li>
+      <li><b>Install from URL</b> mein yeh URL paste karo:
+        <br><code>https://spy626.github.io/lakshadweep-assistant/lakshadweep-assistant.user.js</code></li>
+      <li><b>Install</b> dabao</li>
+    </ol>
+  </div>
+
+  <div class="card">
+    <h2>Install ke baad</h2>
+    <ol>
+      <li>IRCTC Lakshadweep portal <b>manually login</b> karo</li>
+      <li>⚓ bubble → panel → Route/Date/Class set karo</li>
+      <li>Pehle <b>DRY RUN ON</b> → Run now (orange highlight check karo)</li>
+      <li>Phir Dry OFF → <b>ARM</b> → booking ke liye ready</li>
+    </ol>
+  </div>
+
+  <div id="toast"></div>
+
+<script>
+(function () {
+  var URL_JS = 'https://spy626.github.io/lakshadweep-assistant/lakshadweep-assistant.user.js';
+
+  function toast(msg) {
+    var t = document.getElementById('toast');
+    t.textContent = msg;
+    t.style.opacity = '1';
+    setTimeout(function () { t.style.opacity = '0'; }, 2200);
+  }
+
+  function copyText(text, okMsg) {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(function () {
+        toast(okMsg);
+        document.getElementById('fallback').style.display = 'block';
+      }).catch(function () { fallbackCopy(text, okMsg); });
+    } else fallbackCopy(text, okMsg);
+  }
+
+  function fallbackCopy(text, okMsg) {
+    var ta = document.createElement('textarea');
+    ta.value = text;
+    ta.style.position = 'fixed';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    ta.select();
+    try {
+      document.execCommand('copy');
+      toast(okMsg);
+      document.getElementById('fallback').style.display = 'block';
+    } catch (e) {
+      toast('Copy fail — manually select karke copy karo');
+    }
+    document.body.removeChild(ta);
+  }
+
+  document.getElementById('copyUrl').onclick = function () {
+    copyText(URL_JS, 'URL copied ✓');
+  };
+
+  document.getElementById('copyScript').onclick = function () {
+    toast('Script load ho raha hai...');
+    fetch('lakshadweep-assistant.user.js')
+      .then(function (r) { return r.text(); })
+      .then(function (txt) { copyText(txt, 'Script copied ✓'); })
+      .catch(function () { toast('Load fail — page refresh karo'); });
+  };
+})();
+</script>
+</body>
+</html>
