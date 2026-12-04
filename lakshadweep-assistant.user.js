@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Lakshadweep Booking Assistant
 // @namespace    https://lakshadweep.irctc.co.in
-// @version      1.8.6
+// @version      1.8.7
 // @description  Personal-use booking helper: waitlist watcher, saved passengers, first vacant seat, stop at payment.
 // @author       local
 // @match        https://lakshadweep.irctc.co.in/*
@@ -1085,6 +1085,10 @@
     return '';
   }
 
+  function isBookingUnavailableToast(t) {
+    return /bookings?\s+(are\s+)?(currently\s+)?unavailable|booking\s+is\s+not\s+available|service\s+unavailable/i.test(String(t || ''));
+  }
+
   function logErrorToast(tag) {
     const t = findErrorToast();
     if (!t) return '';
@@ -1512,6 +1516,13 @@
         }
         if (next) { log('PROCEED ✓ → ' + next); return true; }
         if (fail) {
+          if (isBookingUnavailableToast(fail)) {
+            log('PROCEED reject server-side: "' + fail.slice(0, 140) + '" — retry bekaar (booking API unavailable)', 'err');
+            notify('🛑 BOOKING UNAVAILABLE', 'Portal/booking API ne reject kiya. Manual bhi same aayega — RVE/support check (traceId DevTools me).');
+            fatalStop = true;
+            stop();
+            return false;
+          }
           log('PROCEED reject: "' + fail.slice(0, 140) + '" — retry hoga', 'err');
           await waitToastClear(6000);
         } else {
@@ -1646,6 +1657,13 @@
         }
         if (okPay) { log('CONTACT ✓ → PAYMENT'); stopAtPayment(); return true; }
         if (fail) {
+          if (isBookingUnavailableToast(fail)) {
+            log('CONTACT reject server-side: "' + fail.slice(0, 140) + '" — retry bekaar (booking API unavailable)', 'err');
+            notify('🛑 BOOKING UNAVAILABLE', 'Portal/booking API ne reject kiya. Manual bhi same aayega — RVE/support check (traceId DevTools me).');
+            fatalStop = true;
+            stop();
+            return false;
+          }
           log('CONTACT PROCEED reject: "' + fail.slice(0, 140) + '" — retry hoga', 'err');
           await waitToastClear(6000);
         } else {
