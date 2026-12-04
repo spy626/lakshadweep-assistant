@@ -1,6 +1,6 @@
 # Lakshadweep Booking Assistant (Userscript)
 
-> **Status (v1.8.1): waitlist watcher + auto-resume live** — Search → BUNK → passengers → seat → dialog checkbox → CONFIRM SEATS (reject pe fresh seat retry) → contact PROCEED → 🛑 payment stop + hold reminders. Reload pe armed ho toh loop khud chalu; ⚓ bubble pe live watcher status (`WL0 · #12`). Payment kabhi automate nahi hota.
+> **Status (v1.8.2): waitlist watcher + PROCEED retry live** — Search → BUNK → passengers → seat → dialog checkbox → CONFIRM SEATS **aur PROCEED dono pe reject retry** (idle nahi, 🔔 notify) → contact PROCEED (asli payment page verify) → 🛑 payment stop + hold reminders. Reload pe armed ho toh loop khud chalu; ⚓ bubble pe live watcher status (`WL0 · #12`). Payment kabhi automate nahi hota.
 
 IRCTC Lakshadweep portal (`https://lakshadweep.irctc.co.in`) ke liye ek personal-use userscript. Yeh **app bhi nahi, alag website bhi nahi** — ek chhota JS file hai jo Tampermonkey ke through portal ke andar hi chalta hai, isliye floating panel dikha sakta hai aur form interact kar sakta hai.
 

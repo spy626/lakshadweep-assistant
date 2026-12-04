@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Lakshadweep Booking Assistant
 // @namespace    https://lakshadweep.irctc.co.in
-// @version      1.8.1
+// @version      1.8.2
 // @description  Personal-use booking helper: waitlist watcher, saved passengers, first vacant seat, stop at payment.
 // @author       local
 // @match        https://lakshadweep.irctc.co.in/*
@@ -780,11 +780,10 @@
     } catch (e) { /* audio blocked - banner/vibrate still kaam karte hain */ }
   }
 
-  // Fire-and-forget alert: booking flow ko KABHI block nahi karta.
-  // Priority: GM_notification → Notification API → sirf banner + beep + vibrate.
-  function notify(title, body) {
+  // Fire-and-forget alert: banner + beep + vibrate + system notification.
+  // Booking flow ko KABHI block nahi karta.
+  function fireAlert(title, body) {
     const msg = body || '';
-    log('🔔 ' + title + (msg ? ' — ' + msg : ''), 'warn');
     try { showBanner(title, msg); } catch (e) { /* ignore */ }
     try { if (navigator.vibrate) navigator.vibrate([350, 160, 350]); } catch (e) { /* ignore */ }
     try { beep(); } catch (e) { /* ignore */ }
@@ -811,6 +810,11 @@
     } catch (e) { /* banner+beep+vibrate ho gaye */ }
   }
 
+  function notify(title, body) {
+    log('🔔 ' + title + (body ? ' — ' + body : ''), 'warn');
+    fireAlert(title, body);
+  }
+
   /* --- Seat allocation dialog helpers ------------------------------- */
 
   // "Husnudheen N. M MALE ADULT Self ..." → "husnudheen" (dialog mein sirf naam hota hai)
@@ -831,6 +835,7 @@
   //   "one or more selected seats are unavailable or not eligible"
   const TOAST_ERR_RE = /(unavailable|try again|something went wrong|went wrong|failed|failure|not able|unable to|expired|already (been )?book|session (is )?(expired|invalid)|too many|rate limit|waitlist|not eligible)/i;
   let lastErrToast = '';
+  let lastToastAlertAt = 0;
 
   function findErrorToast() {
     const sels = ['[id$="_rht_toaster"]', '[role="alert"]', '[class*="toast" i]', '[class*="Toaster"]'];
@@ -858,6 +863,12 @@
     if (key !== lastErrToast) {
       lastErrToast = key;
       log((tag || '') + 'portal error toast: "' + t.slice(0, 160) + '"', 'err');
+      // v1.8.2: reject pe sirf red line nahi — beep/vibrate/banner bhi
+      // (15s debounce taaki toast spam pe awaaz na chalti rahe).
+      if (Date.now() - lastToastAlertAt > 15000) {
+        lastToastAlertAt = Date.now();
+        fireAlert('⛔ PORTAL NE REJECT KIYA', t.slice(0, 110));
+      }
     }
     return t;
   }
@@ -1238,16 +1249,50 @@
         log('selected count: ' + after.filter((r) => isChecked(r.el)).length + ' · tick ok: ' + okCount);
       }
 
-      // Tick hone ke baad PROCEED enable hota hai — thoda wait karo.
-      let btn = findProceedNear('travelling passengers');
-      for (let i = 0; i < 12 && btn && (btn.disabled || btn.getAttribute('aria-disabled') === 'true'); i++) {
-        await sleep(250);
-        btn = findProceedNear('travelling passengers');
+      // PROCEED: click + stage-advance verify + reject retry (v1.8.2).
+      // "bookings are currently unavailable" jaise reject pe script idle nahi
+      // hoga — toast clear → dobara click (×3), phir 🔔 + manual stop.
+      for (let attempt = 1; attempt <= 3; attempt++) {
+        if (attempt > 1) {
+          const stNow = currentStage();
+          if (stNow !== 'PASSENGERS') {
+            if (stNow === 'UNKNOWN') { log('stage UNKNOWN — chhod do, loop dobara detect karega', 'warn'); return false; }
+            log('PROCEED ✓ (page already → ' + stNow + ')');
+            return true;
+          }
+        }
+        // Tick hone ke baad PROCEED enable hota hai — thoda wait karo.
+        let btn = findProceedNear('travelling passengers');
+        for (let i = 0; i < 12 && btn && (btn.disabled || btn.getAttribute('aria-disabled') === 'true'); i++) {
+          await sleep(250);
+          btn = findProceedNear('travelling passengers');
+        }
+        if (!btn) { log('PROCEED nahi mila', 'err'); return false; }
+        if (btn.disabled && !CFG.dryRun) { log('PROCEED abhi bhi disabled', 'err'); return false; }
+        await clickEl(btn, 'PROCEED (passengers)' + (attempt > 1 ? ' retry ' + attempt + '/3' : ''));
+        if (CFG.dryRun) return true;
+
+        let fail = '';
+        let next = '';
+        for (let i = 0; i < 14; i++) {
+          await sleep(500);
+          const st = currentStage();
+          if (st !== 'PASSENGERS' && st !== 'UNKNOWN') { next = st; break; }
+          fail = logErrorToast();
+          if (fail && i >= 3) break; // toast aaya aur stage nahi badla
+        }
+        if (next) { log('PROCEED ✓ → ' + next); return true; }
+        if (fail) {
+          log('PROCEED reject: "' + fail.slice(0, 140) + '" — retry hoga', 'err');
+          await waitToastClear(6000);
+        } else {
+          log('PROCEED ke baad page aage nahi badha — retry', 'warn');
+        }
       }
-      if (!btn) { log('PROCEED nahi mila', 'err'); return false; }
-      if (btn.disabled && !CFG.dryRun) { log('PROCEED abhi bhi disabled', 'err'); return false; }
-      await clickEl(btn, 'PROCEED (passengers)');
-      return true;
+      notify('🛑 PROCEED FAIL', 'Passengers ke baad page aage nahi badha (3 try) — ab aap khud dabao');
+      fatalStop = true;
+      stop();
+      return false;
     },
 
     SEATS: async function () {
@@ -1345,13 +1390,44 @@
     },
 
     CONTACT: async function () {
-      const btn = findProceedNear('contact information');
-      if (!btn) { log('PROCEED (contact) nahi mila', 'err'); return false; }
-      await clickEl(btn, 'PROCEED (contact)');
-      await humanDelay();
-      if (CFG.dryRun) log('DRY RUN → yahin payment pe rukna tha', 'warn');
-      else stopAtPayment();
-      return true;
+      if (CFG.dryRun) {
+        const dbtn = findProceedNear('contact information');
+        if (!dbtn) { log('PROCEED (contact) nahi mila', 'err'); return false; }
+        await clickEl(dbtn, 'PROCEED (contact)');
+        log('DRY RUN → yahin payment pe rukna tha', 'warn');
+        return true;
+      }
+      // Verify (v1.8.2): asli payment hold timer dikhe tabhi stop banner —
+      // PROCEED reject pe bhi pehle jaisa galat "payment ready" nahi dikhega.
+      const paymentReady = () => {
+        if (currentStage() === 'PAYMENT') return true;
+        return /seats? (?:are )?safe for\s*\d|reserved for the next\s*\d/.test(pageText());
+      };
+      for (let attempt = 1; attempt <= 3; attempt++) {
+        const btn = findProceedNear('contact information');
+        if (!btn) { log('PROCEED (contact) nahi mila', 'err'); return false; }
+        await clickEl(btn, 'PROCEED (contact)' + (attempt > 1 ? ' retry ' + attempt + '/3' : ''));
+        let fail = '';
+        let okPay = false;
+        for (let i = 0; i < 16; i++) {
+          await sleep(500);
+          if (paymentReady()) { okPay = true; break; }
+          fail = logErrorToast();
+          if (fail && i >= 3) break;
+        }
+        if (okPay) { log('CONTACT ✓ → PAYMENT'); stopAtPayment(); return true; }
+        if (fail) {
+          log('CONTACT PROCEED reject: "' + fail.slice(0, 140) + '" — retry hoga', 'err');
+          await waitToastClear(6000);
+        } else {
+          log('PROCEED (contact) ke baad payment nahi aaya — retry', 'warn');
+        }
+        await humanDelay();
+      }
+      notify('🛑 CONTACT FAIL', 'Payment page nahi aaya (3 try) — ab aap khud dabao');
+      fatalStop = true;
+      stop();
+      return false;
     },
 
     PAYMENT: async function () {
