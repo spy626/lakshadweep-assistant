@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Lakshadweep Booking Assistant
 // @namespace    https://lakshadweep.irctc.co.in
-// @version      1.8.8
+// @version      1.8.9
 // @description  Personal-use booking helper: waitlist watcher, saved passengers, first vacant seat, stop at payment.
 // @author       local
 // @match        https://lakshadweep.irctc.co.in/*
@@ -1249,6 +1249,13 @@
     // WL badge wala card bhi RESULTS hai (video: yellow "WL0" badge).
     if (/bunk|second class|first class/.test(t) &&
         (t.includes('available') || /\bwl\d+\b/.test(t) || t.includes('waitlist'))) return 'RESULTS';
+    // Fallback: results page par route pill + class card dikhe (text pattern miss ho jaye) to bhi RESULTS.
+    if (!/contact information|travelling passengers/.test(t)) {
+      const route = routeHeader();
+      const clsInfo = classCardInfo(CFG.travelClass);
+      if (route && clsInfo) return 'RESULTS';
+      if (/\/app\/trip\/search/.test(path) && (route || clsInfo)) return 'RESULTS';
+    }
     return 'UNKNOWN';
   }
 
@@ -1730,7 +1737,18 @@
       const stage = s;
       const stageChanged = stage !== lastStage;
       if (stageChanged) { log('Stage → ' + stage); lastStage = stage; }
-      if (stage === 'UNKNOWN') { await sleep(800); continue; }
+      if (stage === 'UNKNOWN') {
+        if (!loop._unkN) loop._unkN = 0;
+        loop._unkN++;
+        if (loop._unkN === 1 || loop._unkN % 25 === 0) {
+          const route = routeHeader();
+          const cls = classCardInfo(CFG.travelClass);
+          log('UNKNOWN debug: route=' + (route || '-') + ' class=' + (cls ? cls.state : '-') + ' url=' + location.pathname, 'warn');
+        }
+        await sleep(800);
+        continue;
+      }
+      loop._unkN = 0;
       // SEARCH ek hi baar: PASSENGERS/SEATS ke baad kabhi dobara nahi
       // (sirf route-mismatch wali exception — researchUnlocked).
       if (stage === 'SEARCH' && !researchUnlocked &&
