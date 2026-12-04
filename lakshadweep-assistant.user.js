@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Lakshadweep Booking Assistant
 // @namespace    https://lakshadweep.irctc.co.in
-// @version      1.8.13
+// @version      1.8.14
 // @description  Personal-use booking helper: waitlist watcher, saved passengers, first vacant seat, stop at payment.
 // @author       local
 // @match        https://lakshadweep.irctc.co.in/*
@@ -1929,13 +1929,17 @@
     statusChip.classList.add('on');
   }
 
+  const PORTS = ['Agatti','Amini','Androth','Bangaram','Beypore','Bitra','Chetlat','Kadmat','Kalpeni','Kavaratti','Kiltan','Kochi','Mangalore','Minicoy'];
+  const portOptions = (sel) => '<option value="">Select port</option>' +
+    PORTS.map((p) => '<option value="' + p.toLowerCase() + '"' + (sel === p.toLowerCase() ? ' selected' : '') + '>' + p + '</option>').join('');
+
   const panel = document.createElement('div');
   panel.id = PREFIX + 'panel';
   panel.innerHTML =
     '<h3>⚓ Lakshadweep Assistant</h3>' +
     '<div class="sub">Waitlist watcher · payment aap karoge</div>' +
-    '<label>From</label><input type="text" id="' + PREFIX + 'from">' +
-    '<label>To</label><input type="text" id="' + PREFIX + 'to">' +
+    '<label>From</label><select id="' + PREFIX + 'from">' + portOptions(norm(CFG.from)) + '</select>' +
+    '<label>To</label><select id="' + PREFIX + 'to">' + portOptions(norm(CFG.to)) + '</select>' +
     '<div class="row"><div><label>Date (DD/MM/YYYY)</label><input type="text" id="' + PREFIX + 'date"></div>' +
     '<div><label>Class</label><select id="' + PREFIX + 'cls">' +
       '<option>BUNK</option><option>SECOND CLASS</option><option>FIRST CLASS</option></select></div></div>' +
@@ -2181,8 +2185,8 @@
   }
 
   function syncUI() {
-    $('from').value = CFG.from;
-    $('to').value = CFG.to;
+    $('from').value = norm(CFG.from);
+    $('to').value = norm(CFG.to);
     $('date').value = CFG.date;
     $('cls').value = CFG.travelClass;
     $('pax').value = CFG.passengers;
