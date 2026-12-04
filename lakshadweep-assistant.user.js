@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Lakshadweep Booking Assistant
 // @namespace    https://lakshadweep.irctc.co.in
-// @version      1.8.0
+// @version      1.8.1
 // @description  Personal-use booking helper: waitlist watcher, saved passengers, first vacant seat, stop at payment.
 // @author       local
 // @match        https://lakshadweep.irctc.co.in/*
@@ -567,6 +567,7 @@
     if (lastWatchAt && elapsed < 5000) await sleep(5000 - elapsed);
     lastWatchAt = Date.now();
     watchN++;
+    setWatchStatus(state + ' · #' + watchN);
     if (watchN === 1) log(CFG.travelClass + ' full/waitlist — watcher ON (5s poll)', 'warn');
     else if (watchN % 6 === 0) log('watch #' + watchN + ' · ' + state + ' — abhi seat nahi', 'warn');
   }
@@ -1153,6 +1154,7 @@
       watchN = 0;       // nayi search — watcher ka purana count hatao
       lastWatchAt = 0;
       routeLogged = false;
+      setWatchStatus('');
       return true;
     },
 
@@ -1190,6 +1192,7 @@
       const bookable = info.state === 'OPEN' || info.state === 'WL_OPEN';
       if (bookable) {
         if (watchN > 0) {
+          setWatchStatus('');
           notify('🚢 SEAT KHULA!',
             CFG.travelClass + ' ' + info.state +
             (info.count != null ? ' ' + info.count : '') + ' — booking aage badha raha hoon');
@@ -1416,6 +1419,7 @@
     stopped = false;
     holdTimers.forEach(clearTimeout);
     holdTimers = [];
+    setWatchStatus('');
     completed = new Set();
     lastStage = '';
     saveCfg();
@@ -1426,6 +1430,7 @@
   function stop() {
     CFG.armed = false;
     aborted = true;
+    setWatchStatus('');
     saveCfg();
     syncUI();
   }
@@ -1482,6 +1487,10 @@
     #${PREFIX}bubble{position:fixed;right:14px;bottom:18px;z-index:2147483645;width:56px;height:56px;
       border-radius:50%;background:#0b6b58;color:#fff;border:2px solid #fff;box-shadow:0 4px 18px rgba(0,0,0,.35);
       font-size:26px;line-height:52px;text-align:center;cursor:pointer;user-select:none;touch-action:none}
+    #${PREFIX}status{position:absolute;bottom:calc(100% + 8px);right:0;white-space:nowrap;
+      background:#17212b;color:#fff;font:700 11px/1.2 system-ui,sans-serif;padding:5px 9px;
+      border-radius:999px;box-shadow:0 2px 8px rgba(0,0,0,.3);display:none;pointer-events:none}
+    #${PREFIX}status.on{display:block}
     #${PREFIX}panel{position:fixed;right:12px;bottom:84px;z-index:2147483645;width:min(94vw,340px);
       max-height:74vh;overflow:auto;background:#fff;color:#17212b;border-radius:14px;padding:14px;
       box-shadow:0 10px 34px rgba(0,0,0,.35);font:13px/1.4 system-ui,sans-serif;display:none}
@@ -1513,6 +1522,19 @@
   bubble.textContent = '⚓';
   bubble.title = 'Lakshadweep Assistant';
   document.body.appendChild(bubble);
+
+  // v1.8.1: watcher live status chip — bubble ke upar, drag ke saath chalta hai.
+  // Log throttled hoti hai (#6 ke baad hi), isliye chip se pata chalta hai
+  // ki watcher abhi zinda hai ya nahi (jaise "WL0 · #12").
+  const statusChip = document.createElement('div');
+  statusChip.id = PREFIX + 'status';
+  bubble.appendChild(statusChip);
+
+  function setWatchStatus(text) {
+    if (!text) { statusChip.classList.remove('on'); statusChip.textContent = ''; return; }
+    statusChip.textContent = text;
+    statusChip.classList.add('on');
+  }
 
   const panel = document.createElement('div');
   panel.id = PREFIX + 'panel';
@@ -1853,4 +1875,11 @@
 
   syncUI();
   log('ready · ' + CFG.from + ' → ' + CFG.to + ' · ' + CFG.travelClass);
+
+  // v1.8.1: reload ke baad armed state mila toh loop khud chalu —
+  // watch/recovery beech mein na ruke (Esc/Stop = armed false = koi auto-run nahi).
+  if (CFG.armed) {
+    log('auto-resume: ARMED hai — loop apne aap chalu (Esc ready)', 'warn');
+    setTimeout(() => { loop(); }, 800);
+  }
 })();
