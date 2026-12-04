@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Lakshadweep Booking Assistant
 // @namespace    https://lakshadweep.irctc.co.in
-// @version      1.8.10
+// @version      1.8.11
 // @description  Personal-use booking helper: waitlist watcher, saved passengers, first vacant seat, stop at payment.
 // @author       local
 // @match        https://lakshadweep.irctc.co.in/*
@@ -940,10 +940,10 @@
     if (isChecked(b)) return true;
     const label = 'passenger: ' + rowTextNear(b).slice(0, 34);
     await clickEl(b, label);
-    await sleep(400);
+    await waitFor(() => isChecked(b), 500, 60);
     if (!CFG.dryRun && !isChecked(b)) {
       const row = b.closest('label, li, tr') || b.parentElement;
-      if (row) { await clickEl(row, 'row retry: ' + label); await sleep(400); }
+      if (row) { await clickEl(row, 'row retry: ' + label); await waitFor(() => isChecked(b), 500, 60); }
     }
     if (CFG.dryRun) return true;
     const ok = isChecked(b);
@@ -1465,10 +1465,10 @@
         log('card text: "' + info.text.slice(0, 90) + '"');
         await clickEl(info.el, CFG.travelClass + ' class');
         if (CFG.dryRun) return true;
-        // Click ke baad stage na badle toh seat phir se chali gayi — wapas watch.
-        await sleep(2500);
+        // Click ke baad stage badalne ka wait (fast poll, max 4s).
+        const moved = await waitFor(() => currentStage() !== 'RESULTS', 4000, 120);
         const st = currentStage();
-        if (st === 'RESULTS') {
+        if (!moved && st === 'RESULTS') {
           log('click ke baad bhi RESULTS — seat gaya, dobara watch', 'warn');
           return false;
         }
@@ -1527,12 +1527,12 @@
 
         let fail = '';
         let next = '';
-        for (let i = 0; i < 14; i++) {
-          await sleep(500);
+        for (let i = 0; i < 20; i++) {
+          await sleep(250);
           const st = currentStage();
           if (st !== 'PASSENGERS' && st !== 'UNKNOWN') { next = st; break; }
           fail = logErrorToast();
-          if (fail && i >= 3) break; // toast aaya aur stage nahi badla
+          if (fail && i >= 6) break; // toast aaya aur stage nahi badla
         }
         if (next) { log('PROCEED ✓ → ' + next); return true; }
         if (fail) {
@@ -1746,7 +1746,7 @@
       if (s === candStage) candN++;
       else { candStage = s; candN = 1; }
       logErrorToast();
-      if (candN < 2) { await sleep(500); continue; }
+      if (candN < 2) { await sleep(250); continue; }
       const stage = s;
       const stageChanged = stage !== lastStage;
       if (stageChanged) { log('Stage → ' + stage); lastStage = stage; }
