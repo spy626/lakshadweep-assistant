@@ -1,13 +1,14 @@
 // ==UserScript==
 // @name         Lakshadweep Booking Assistant
 // @namespace    https://lakshadweep.irctc.co.in
-// @version      1.7.5
-// @description  Personal-use booking helper: fills saved passengers, picks the first vacant seat, and stops at payment.
+// @version      1.8.0
+// @description  Personal-use booking helper: waitlist watcher, saved passengers, first vacant seat, stop at payment.
 // @author       local
 // @match        https://lakshadweep.irctc.co.in/*
 // @match        http://lakshadweep.irctc.co.in/*
 // @grant        GM_getValue
 // @grant        GM_setValue
+// @grant        GM_notification
 // @run-at       document-idle
 // ==/UserScript==
 
@@ -78,6 +79,15 @@
   let fatalStop = false;
   let confirmFails = 0;
   let routeFails = 0;
+  // v1.8.0: SEARCH ek hi baar chale (route-mismatch exception ke alawa),
+  // waitlist watcher state, payment hold reminders.
+  let researchUnlocked = false;
+  let watchN = 0;
+  let lastWatchAt = 0;
+  let holdTimers = [];
+  let candStage = '';
+  let candN = 0;
+  let routeLogged = false;
 
   const PREFIX = 'lkp-';
 
@@ -501,32 +511,64 @@
     return c ? c.needed : null;
   }
 
-  function findClassCard(name) {
+  // Results ka class card + uska state (v1.8.0):
+  //   OPEN   → "79 available" (seat khali)
+  //   WL     → "WL0"/"waitlist" (full, waitlist seat 0)
+  //   WL1+   → waitlist seat khula
+  //   FULL   → "not available" / "0 available"
+  // Chhota wrapper pehle — text na mile to parent pe climb hote jao.
+  function classCardInfo(name) {
     const q = norm(name);
     const out = [];
     for (const el of document.querySelectorAll('button, a, [role="button"], li, div, section')) {
       if (isHidden(el)) continue;
       const t = norm(textOf(el));
-      if (!t || t.length > 320) continue;
-      if (!t.includes(q) || !t.includes('available') || t.includes('not available')) continue;
+      if (!t || t.length > 320 || !t.includes(q)) continue;
       out.push(el);
     }
     out.sort((a, b) => textOf(a).length - textOf(b).length);
-    for (const el of out) {
-      // Chhote text node se upar chadho jab tak clickable card na mile.
+    // State parse chhote wrapper se, click ke liye upar chadh ke clickable card pakdo.
+    const pack = (el, state, count, t) => {
       let cur = el;
       for (let hop = 0; cur && hop < 5; hop++) {
         const cls = String(cur.className || '');
-        const curStyle = getComputedStyle(cur);
+        const st = getComputedStyle(cur);
         const clickableTag = cur.tagName === 'BUTTON' || cur.tagName === 'A' ||
-          cur.getAttribute('role') === 'button' || curStyle.cursor === 'pointer';
+          cur.getAttribute('role') === 'button' || st.cursor === 'pointer';
         if (clickableTag || /card|select|option|book|fare|details/i.test(cls)) {
-          return cur;
+          return { el: cur, state, count, text: t };
         }
         cur = cur.parentElement;
       }
+      return { el, state, count, text: t };
+    };
+    for (const el of out) {
+      const t = norm(textOf(el));
+      const avail = t.match(/(\d+)\s*available\b/);
+      const wl = t.match(/\bwl\s*(\d+)\b/i);
+      if (avail && !/not available/.test(t)) {
+        const n = Number(avail[1]);
+        return pack(el, n > 0 ? 'OPEN' : 'FULL', n, t);
+      }
+      if (wl) {
+        const n = Number(wl[1]);
+        return pack(el, n > 0 ? 'WL_OPEN' : 'WL', n, t);
+      }
+      if (/\bwaitlist\b/.test(t)) return pack(el, 'WL', null, t);
+      if (/not available/.test(t)) return pack(el, 'FULL', 0, t);
     }
-    return out[0] || null;
+    return out.length ? pack(out[0], 'UNKNOWN', null, norm(textOf(out[0]))) : null;
+  }
+
+  // Waitlist watcher: seat full ho toh 5s pe poll — log throttled, seat
+  // khulte hi RESULTS handler notify + aage badhta hai (yeh sirf pacing hai).
+  async function watchTick(state) {
+    const elapsed = Date.now() - lastWatchAt;
+    if (lastWatchAt && elapsed < 5000) await sleep(5000 - elapsed);
+    lastWatchAt = Date.now();
+    watchN++;
+    if (watchN === 1) log(CFG.travelClass + ' full/waitlist — watcher ON (5s poll)', 'warn');
+    else if (watchN % 6 === 0) log('watch #' + watchN + ' · ' + state + ' — abhi seat nahi', 'warn');
   }
 
   // Seat map: SVG <g> groups ke andar <text> me "1 L", "2 U" labels.
@@ -599,7 +641,7 @@
   // ko stage detection se bahar rakho, warna galat PAYMENT trigger hota hai.
   function pageText() {
     const copy = document.body.cloneNode(true);
-    for (const id of ['bubble', 'panel', 'stop']) {
+    for (const id of ['bubble', 'panel', 'stop', 'notify']) {
       const own = copy.querySelector('#' + PREFIX + id);
       if (own) own.remove();
     }
@@ -688,6 +730,86 @@
     return findButtons('proceed')[0] || null;
   }
 
+  /* --- Notifications (v1.8.0 waitlist watcher) ---------------------- */
+
+  // In-page banner — hamesha chalta hai (system permission na ho tab bhi).
+  function showBanner(title, body) {
+    let b = document.getElementById(PREFIX + 'notify');
+    if (!b) {
+      b = document.createElement('div');
+      b.id = PREFIX + 'notify';
+      Object.assign(b.style, {
+        position: 'fixed', left: '50%', top: '9%', transform: 'translateX(-50%)',
+        zIndex: '2147483647', background: '#0b6b58', color: '#fff',
+        padding: '14px 18px', borderRadius: '12px', maxWidth: '92vw',
+        boxShadow: '0 8px 30px rgba(0,0,0,.45)',
+        font: '700 15px/1.45 system-ui,sans-serif', cursor: 'pointer', display: 'none',
+      });
+      b.title = 'Tap to close';
+      b.onclick = () => { b.style.display = 'none'; };
+      document.body.appendChild(b);
+    }
+    b.textContent = '🔔 ' + title + (body ? ' — ' + body : '') + '  (tap = band)';
+    b.style.display = 'block';
+    clearTimeout(showBanner.t);
+    showBanner.t = setTimeout(() => { b.style.display = 'none'; }, 12000);
+  }
+
+  // WebAudio beep — notification permission ki zaroorat nahi.
+  function beep() {
+    try {
+      const Ctx = window.AudioContext || window.webkitAudioContext;
+      if (!Ctx) return;
+      if (!beep.ctx) beep.ctx = new Ctx();
+      const ctx = beep.ctx;
+      if (ctx.state === 'suspended') ctx.resume();
+      const t0 = ctx.currentTime;
+      for (let i = 0; i < 3; i++) {
+        const o = ctx.createOscillator();
+        const g = ctx.createGain();
+        o.type = 'sine';
+        o.frequency.value = 880;
+        const s = t0 + i * 0.22;
+        g.gain.setValueAtTime(0.0001, s);
+        g.gain.exponentialRampToValueAtTime(0.28, s + 0.02);
+        g.gain.exponentialRampToValueAtTime(0.0001, s + 0.18);
+        o.connect(g); g.connect(ctx.destination);
+        o.start(s); o.stop(s + 0.2);
+      }
+    } catch (e) { /* audio blocked - banner/vibrate still kaam karte hain */ }
+  }
+
+  // Fire-and-forget alert: booking flow ko KABHI block nahi karta.
+  // Priority: GM_notification → Notification API → sirf banner + beep + vibrate.
+  function notify(title, body) {
+    const msg = body || '';
+    log('🔔 ' + title + (msg ? ' — ' + msg : ''), 'warn');
+    try { showBanner(title, msg); } catch (e) { /* ignore */ }
+    try { if (navigator.vibrate) navigator.vibrate([350, 160, 350]); } catch (e) { /* ignore */ }
+    try { beep(); } catch (e) { /* ignore */ }
+    try {
+      if (typeof GM_notification === 'function') {
+        GM_notification({
+          title: '⚓ ' + title,
+          text: msg,
+          timeout: 10000,
+          onclick: () => { try { window.focus(); } catch (e) { /* ignore */ } },
+        });
+        return;
+      }
+    } catch (e) { /* fallback neeche */ }
+    try {
+      if ('Notification' in window) {
+        if (Notification.permission === 'granted') new Notification('⚓ ' + title, { body: msg });
+        else if (Notification.permission !== 'denied') {
+          Notification.requestPermission().then((p) => {
+            if (p === 'granted') { try { new Notification('⚓ ' + title, { body: msg }); } catch (e) {} }
+          }).catch(() => {});
+        }
+      }
+    } catch (e) { /* banner+beep+vibrate ho gaye */ }
+  }
+
   /* --- Seat allocation dialog helpers ------------------------------- */
 
   // "Husnudheen N. M MALE ADULT Self ..." → "husnudheen" (dialog mein sirf naam hota hai)
@@ -703,7 +825,10 @@
 
   // Portal ki error toast (react-hot-toast / role=alert) pakdo —
   // jaise "bookings are currently unavailable. please try again later."
-  const TOAST_ERR_RE = /(unavailable|try again|something went wrong|went wrong|failed|failure|not able|unable to|expired|already (been )?book|session (is )?(expired|invalid)|too many|rate limit)/i;
+  // v1.8.0: waitlist rejections bhi pakdo (video se):
+  //   "cannot add 1 waitlist passenger(s). only 0 waitlist seat(s) available."
+  //   "one or more selected seats are unavailable or not eligible"
+  const TOAST_ERR_RE = /(unavailable|try again|something went wrong|went wrong|failed|failure|not able|unable to|expired|already (been )?book|session (is )?(expired|invalid)|too many|rate limit|waitlist|not eligible)/i;
   let lastErrToast = '';
 
   function findErrorToast() {
@@ -714,7 +839,8 @@
       try { nodes = document.querySelectorAll(sel); } catch (e) { continue; }
       for (const el of nodes) {
         if (isHidden(el)) continue;
-        if (el.id === PREFIX + 'stop' || el.closest('#' + PREFIX + 'panel') || el.closest('#' + PREFIX + 'bubble')) continue;
+        if (el.id === PREFIX + 'stop' || el.id === PREFIX + 'notify' ||
+            el.closest('#' + PREFIX + 'panel') || el.closest('#' + PREFIX + 'bubble')) continue;
         const t = norm(textOf(el));
         if (!t || t.length > 200 || seen.has(t)) continue;
         seen.add(t);
@@ -730,7 +856,7 @@
     const key = t.slice(0, 60);
     if (key !== lastErrToast) {
       lastErrToast = key;
-      log((tag || '') + 'portal error toast: "' + t.slice(0, 90) + '"', 'err');
+      log((tag || '') + 'portal error toast: "' + t.slice(0, 160) + '"', 'err');
     }
     return t;
   }
@@ -875,7 +1001,9 @@
     if (findConfirmSeatsBtn()) return 'SEATS';
     if (t.includes('contact information') && findButtons('proceed').length) return 'CONTACT';
     if (comboboxes().length >= 2 && findButtons('search').length) return 'SEARCH';
-    if (/bunk|second class|first class/.test(t) && t.includes('available')) return 'RESULTS';
+    // WL badge wala card bhi RESULTS hai (video: yellow "WL0" badge).
+    if (/bunk|second class|first class/.test(t) &&
+        (t.includes('available') || /\bwl\d+\b/.test(t) || t.includes('waitlist'))) return 'RESULTS';
     return 'UNKNOWN';
   }
 
@@ -895,6 +1023,121 @@
     return '';
   }
 
+  // Seat selection loop — SEATS handler aur CONFIRM-reject recovery dono
+  // isko chalate hain (v1.8.0). assignedLabels = is booking mein already try
+  // ki seats — reject ke baad unhe chhod ke agla vacant seat pick hota hai.
+  async function selectSeats(target) {
+    usedNames = new Set();
+    let selected = Math.max((seatCounter() || { selected: 0 }).selected, selectedSeatCount());
+    log('select: selected ' + selected + '/' + target + ' (map ✓ = ' + selectedSeatCount() + ')');
+    let guard = 0;
+    let fails = 0;
+
+    while (selected < target && guard++ < 30) {
+      // 1) Agar naam-picker dialog khula hai — usme passenger choose karo.
+      const dlg = findDialog();
+      if (dlg) {
+        const dTxt = norm(textOf(dlg));
+        log('seat dialog: "' + dTxt.slice(0, 70) + '"');
+        if (/no seats?|not available|sold/i.test(dTxt)) {
+          log('dialog: seat available nahi — dusra seat', 'warn');
+          await closeDialog(dlg);
+          continue;
+        }
+        const boxes = dialogCheckboxes(dlg);
+        // "Seat No - -" ya disabled checkbox = is passenger ki seat pehle se assigned hai.
+        if (/seat no\s*-\s*-/i.test(dTxt) || (boxes.length && boxes.every((b) => b.disabled))) {
+          log('dialog: passenger already assigned — close karke next', 'warn');
+          const hit = chosenNames.find((n) => dTxt.includes(n));
+          if (hit) usedNames.add(hit);
+          selected = Math.max(selected, selectedSeatCount(), usedNames.size);
+          log('counted → ' + selected + '/' + target);
+          await closeDialog(dlg);
+          continue;
+        }
+
+        let assigned = false;
+        const tick = tickDialogPassenger(dlg);
+        if (tick === 'tick') {
+          assigned = await waitForSeatAssign();
+        } else if (tick === 'already') {
+          assigned = true;
+        } else {
+          // Fallback: checkbox na ho to naam row pe click (purana flow).
+          const cands = dialogPassengerCandidates(dlg);
+          if (cands.length) {
+            for (const el of cands.slice(0, 6)) {
+              await clickEl(el, 'dialog passenger: ' + norm(textOf(el)).slice(0, 26));
+              if (await waitForSeatAssign()) { assigned = true; break; }
+            }
+          } else {
+            log('dialog mein passenger nahi mila — Scan dabao', 'err');
+          }
+        }
+
+        if (!assigned) {
+          // Aakhri try: span/label pe click (unchecked checkbox ko tick kar deta hai).
+          const box = dlg.querySelector('input[type="checkbox"]');
+          const lab = box && box.parentElement;
+          if (lab && findDialog()) {
+            await clickEl(lab, 'passenger label (last try)');
+            assigned = await waitForSeatAssign();
+          }
+        }
+
+        if (findDialog()) await closeDialog(dlg, 'after assign');
+
+        if (assigned || !findDialog()) {
+          const hit = lastPickedName && chosenNames.find((n) => lastPickedName.includes(n));
+          if (hit) usedNames.add(hit);
+          else {
+            const remaining = chosenNames.filter((n) => !usedNames.has(n));
+            if (remaining.length) usedNames.add(remaining[0]);
+            else usedNames.add('first');
+          }
+          const c = seatCounter();
+          selected = Math.max(selected + 1, c ? c.selected : 0, selectedSeatCount(), usedNames.size);
+          log('seat assigned ✓ · ' + (hit || lastPickedName || '?') + ' · ' + selected + '/' + target);
+          continue;
+        }
+        log('dialog mein seat assign nahi hua — rukh raha hoon', 'err');
+        fatalStop = true;
+        stop();
+        return Math.max(selected, (seatCounter() || { selected: 0 }).selected, selectedSeatCount());
+      }
+
+      // 2) Agla vacant seat click karo (pehle try ki seats chhod ke).
+      let seats = seatCandidates().filter(isVacantSeat)
+        .filter((s) => !assignedLabels.has(seatLabelOf(s)));
+      if (!seats.length && assignedLabels.size) {
+        log('excluded seats bhi khatam — full re-pick', 'warn');
+        assignedLabels.clear();
+        seats = seatCandidates().filter(isVacantSeat);
+      }
+      if (!seats.length) {
+        log('vacant seats khatam — ' + selected + '/' + target, 'err');
+        return selected;
+      }
+      const s = seats[0];
+      const label = seatLabelOf(s);
+      assignedLabels.add(label);
+      log('seat try → ' + label + ' (' + selected + '/' + target + ')');
+      const ok = await clickEl(s, 'seat ' + label);
+      if (!ok) {
+        fails++;
+        if (fails >= 3) {
+          fatalStop = true;
+          log('3 baar click fail — assistant band (Esc dabao)', 'err');
+          stop();
+          return selected;
+        }
+      } else fails = 0;
+      await sleep(800);
+    }
+
+    return Math.max(selected, (seatCounter() || { selected: 0 }).selected, selectedSeatCount());
+  }
+
   const handlers = {
     SEARCH: async function () {
       const fromOk = await fillLocation('From', CFG.from);
@@ -907,6 +1150,9 @@
       const btn = findButtons('search')[0];
       if (!btn) { log('SEARCH button nahi mila', 'err'); return false; }
       await clickEl(btn, 'SEARCH');
+      watchN = 0;       // nayi search — watcher ka purana count hatao
+      lastWatchAt = 0;
+      routeLogged = false;
       return true;
     },
 
@@ -929,16 +1175,42 @@
             stop();
           } else {
             completed.delete('SEARCH'); // SEARCH dobara chalega — From/To theek hoga
+            researchUnlocked = true;    // (SEARCH-skip rule ki exception)
           }
           return false;
         }
-        log('route ✓ ' + route);
+        // Watch ke har tick pe log mat karo — ek baar kaafi hai.
+        if (!routeLogged) { log('route ✓ ' + route); routeLogged = true; }
       }
-      const card = findClassCard(CFG.travelClass);
-      if (!card) { log(CFG.travelClass + ' abhi available nahi — wait...'); return false; }
-      log('card text: "' + norm(textOf(card)).slice(0, 90) + '"');
-      await clickEl(card, CFG.travelClass + ' class');
-      return true;
+
+      const info = classCardInfo(CFG.travelClass);
+      if (!info) { await watchTick('card nahi mila'); return false; }
+
+      // Seat khali (OPEN) ya waitlist slot khula (WL1+) — booking aage.
+      const bookable = info.state === 'OPEN' || info.state === 'WL_OPEN';
+      if (bookable) {
+        if (watchN > 0) {
+          notify('🚢 SEAT KHULA!',
+            CFG.travelClass + ' ' + info.state +
+            (info.count != null ? ' ' + info.count : '') + ' — booking aage badha raha hoon');
+          watchN = 0;
+        }
+        log('card text: "' + info.text.slice(0, 90) + '"');
+        await clickEl(info.el, CFG.travelClass + ' class');
+        if (CFG.dryRun) return true;
+        // Click ke baad stage na badle toh seat phir se chali gayi — wapas watch.
+        await sleep(2500);
+        const st = currentStage();
+        if (st === 'RESULTS') {
+          log('click ke baad bhi RESULTS — seat gaya, dobara watch', 'warn');
+          return false;
+        }
+        return true;
+      }
+
+      // FULL / WL0 / UNKNOWN → waitlist watcher (5s poll, throttled log).
+      await watchTick(info.state + (info.count != null ? info.count : ''));
+      return false;
     },
 
     PASSENGERS: async function () {
@@ -994,120 +1266,46 @@
         return true;
       }
 
-      usedNames = new Set();
-      assignedLabels = new Set();
-      let selected = Math.max((seatCounter() || { selected: 0 }).selected, selectedSeatCount());
-      log('start: selected ' + selected + '/' + target + ' (map ✓ = ' + selectedSeatCount() + ')');
-      let guard = 0;
-      let fails = 0;
-
-      while (selected < target && guard++ < 30) {
-        // 1) Agar naam-picker dialog khula hai — usme passenger choose karo.
-        const dlg = findDialog();
-        if (dlg) {
-          const dTxt = norm(textOf(dlg));
-          log('seat dialog: "' + dTxt.slice(0, 70) + '"');
-          if (/no seats?|not available|sold/i.test(dTxt)) {
-            log('dialog: seat available nahi — dusra seat', 'warn');
-            await closeDialog(dlg);
-            continue;
-          }
-          const boxes = dialogCheckboxes(dlg);
-          // "Seat No - -" ya disabled checkbox = is passenger ki seat pehle se assigned hai.
-          if (/seat no\s*-\s*-/i.test(dTxt) || (boxes.length && boxes.every((b) => b.disabled))) {
-            log('dialog: passenger already assigned — close karke next', 'warn');
-            const hit = chosenNames.find((n) => dTxt.includes(n));
-            if (hit) usedNames.add(hit);
-            selected = Math.max(selected, selectedSeatCount(), usedNames.size);
-            log('counted → ' + selected + '/' + target);
-            await closeDialog(dlg);
-            continue;
-          }
-
-          let assigned = false;
-          const tick = tickDialogPassenger(dlg);
-          if (tick === 'tick') {
-            assigned = await waitForSeatAssign();
-          } else if (tick === 'already') {
-            assigned = true;
-          } else {
-            // Fallback: checkbox na ho to naam row pe click (purana flow).
-            const cands = dialogPassengerCandidates(dlg);
-            if (cands.length) {
-              for (const el of cands.slice(0, 6)) {
-                await clickEl(el, 'dialog passenger: ' + norm(textOf(el)).slice(0, 26));
-                if (await waitForSeatAssign()) { assigned = true; break; }
-              }
-            } else {
-              log('dialog mein passenger nahi mila — Scan dabao', 'err');
-            }
-          }
-
-          if (!assigned) {
-            // Aakhri try: span/label pe click (unchecked checkbox ko tick kar deta hai).
-            const box = dlg.querySelector('input[type="checkbox"]');
-            const lab = box && box.parentElement;
-            if (lab && findDialog()) {
-              await clickEl(lab, 'passenger label (last try)');
-              assigned = await waitForSeatAssign();
-            }
-          }
-
-          if (findDialog()) await closeDialog(dlg, 'after assign');
-
-          if (assigned || !findDialog()) {
-            const hit = lastPickedName && chosenNames.find((n) => lastPickedName.includes(n));
-            if (hit) usedNames.add(hit);
-            else {
-              const remaining = chosenNames.filter((n) => !usedNames.has(n));
-              if (remaining.length) usedNames.add(remaining[0]);
-              else usedNames.add('first');
-            }
-            const c = seatCounter();
-            selected = Math.max(selected + 1, c ? c.selected : 0, selectedSeatCount(), usedNames.size);
-            log('seat assigned ✓ · ' + (hit || lastPickedName || '?') + ' · ' + selected + '/' + target);
-            continue;
-          }
-          log('dialog mein seat assign nahi hua — rukh raha hoon', 'err');
-          fatalStop = true;
-          stop();
-          return false;
-        }
-
-        // 2) Agla vacant seat click karo.
-        const seats = seatCandidates().filter(isVacantSeat)
-          .filter((s) => !assignedLabels.has(seatLabelOf(s)));
-        if (!seats.length) {
-          log('vacant seats khatam — ' + selected + '/' + target, 'err');
-          return false;
-        }
-        const s = seats[0];
-        const label = seatLabelOf(s);
-        assignedLabels.add(label);
-        log('seat try → ' + label + ' (' + selected + '/' + target + ')');
-        const ok = await clickEl(s, 'seat ' + label);
-        if (!ok) {
-          fails++;
-          if (fails >= 3) {
-            fatalStop = true;
-            log('3 baar click fail — assistant band (Esc dabao)', 'err');
-            stop();
-            return false;
-          }
-        } else fails = 0;
-        await sleep(800);
-      }
-
-      selected = Math.max(selected, (seatCounter() || { selected: 0 }).selected, selectedSeatCount());
+      assignedLabels = new Set(); // is round mein try ki seats (recovery ke liye)
+      let selected = await selectSeats(target);
       if (selected < target) {
         log('seats select nahi hue (' + selected + '/' + target + ')', 'err');
         return false;
       }
       log('seats ready ✓ · ' + selected + '/' + target);
 
-      // CONFIRM SEATS: thoda ruk ke click karo, phir verify ki CONTACT page aaya.
-      // Portal aksar "bookings are currently unavailable" deta hai — limited retry.
+      // CONFIRM SEATS: ruk ke click, phir verify CONTACT/PAYMENT.
+      // v1.8.0: reject ("waitlist"/"not eligible" toast) pe recovery —
+      //   toast clear → stage settle → failed seat chhod ke fresh pick → retry.
       for (let attempt = 1; attempt <= 3; attempt++) {
+        if (attempt === 1) {
+          // Seat assign ke turant baad mat dabao — server ko sync hone do.
+          await sleep(1500);
+          if (logErrorToast('pehle se: ')) {
+            log('toast ka wait (max 6s)', 'warn');
+            await waitToastClear(6000);
+          }
+        } else {
+          log('CONFIRM SEATS retry ' + attempt + '/3 (fresh seat pick)', 'warn');
+          if (await waitToastClear(8000)) log('toast abhi bhi hai — 3s aur', 'warn');
+          await sleep(1500);
+          logErrorToast('retry pe: ');
+          const stNow = currentStage();
+          if (stNow === 'CONTACT' || stNow === 'PAYMENT') { log('CONFIRM SEATS ✓ → ' + stNow); return true; }
+          if (stNow === 'SEATS') {
+            log('failed seats chhod ke dobara pick (' + assignedLabels.size + ' exclude)', 'warn');
+            selected = await selectSeats(target);
+            if (selected < target) {
+              log('re-select nahi hua (' + selected + '/' + target + ') — wapas try', 'err');
+              continue;
+            }
+            log('seats ready ✓ · ' + selected + '/' + target);
+            await sleep(1500);
+          } else {
+            log('stage abhi ' + stNow + ' — seat re-pick skip', 'warn');
+          }
+        }
+
         let btn = findConfirmSeatsBtn();
         for (let i = 0; i < 20 && btn && btn.disabled; i++) {
           await sleep(400);
@@ -1122,19 +1320,6 @@
           return false;
         }
 
-        if (attempt === 1) {
-          // Seat assign ke turant baad mat dabao — server ko sync hone do.
-          await sleep(1500);
-          if (logErrorToast('pehle se: ')) {
-            log('toast ka wait (max 6s)', 'warn');
-            await waitToastClear(6000);
-          }
-        } else {
-          log('CONFIRM SEATS retry ' + attempt + '/3', 'warn');
-          if (await waitToastClear(8000)) log('toast abhi bhi hai — 3s aur', 'warn');
-          await sleep(1500);
-          logErrorToast('retry pe: ');
-        }
         await humanDelay();
         await clickEl(btn, 'CONFIRM SEATS');
 
@@ -1146,8 +1331,8 @@
           fail = logErrorToast();
           if (fail) break;
         }
-        if (fail) log('portal ne reject kiya: "' + fail.slice(0, 70) + '"', 'err');
-        else log('CONTACT page nahi aaya — dobara try', 'err');
+        if (fail) log('portal ne reject kiya: "' + fail.slice(0, 140) + '" — recovery hoga', 'err');
+        else log('CONTACT page nahi aaya — recovery hoga', 'err');
         confirmFails++;
       }
       log('CONFIRM SEATS 3 baar fail — ab aap khud dabao (Esc ready)', 'err');
@@ -1182,10 +1367,26 @@
     aborted = false;
     log('Assistant started' + (CFG.dryRun ? ' (DRY RUN)' : ''));
     while (!aborted && CFG.armed && !fatalStop) {
-      const stage = currentStage();
-      if (stage !== lastStage) { log('Stage → ' + stage); lastStage = stage; }
+      const s = currentStage();
+      // Stage hysteresis (v1.8.0): naya stage 2 consecutive ticks same ho
+      // tabhi act karo — transition ke beech ka ek-tick blip ignore hota hai
+      // (10:30 test mein isse hi SEARCH tak wapas bounce hua tha).
+      if (s === candStage) candN++;
+      else { candStage = s; candN = 1; }
       logErrorToast();
+      if (candN < 2) { await sleep(500); continue; }
+      const stage = s;
+      const stageChanged = stage !== lastStage;
+      if (stageChanged) { log('Stage → ' + stage); lastStage = stage; }
       if (stage === 'UNKNOWN') { await sleep(800); continue; }
+      // SEARCH ek hi baar: PASSENGERS/SEATS ke baad kabhi dobara nahi
+      // (sirf route-mismatch wali exception — researchUnlocked).
+      if (stage === 'SEARCH' && !researchUnlocked &&
+          ['PASSENGERS', 'SEATS', 'CONTACT', 'PAYMENT'].some((k) => completed.has(k))) {
+        if (stageChanged) log('SEARCH skip — pehle se aage badh chuke hain (route mismatch chhod ke)', 'warn');
+        await sleep(2500);
+        continue;
+      }
       if (completed.has(stage)) { await sleep(700); continue; }
       try {
         const ok = await handlers[stage]();
@@ -1206,6 +1407,15 @@
     confirmFails = 0;
     lastErrToast = '';
     routeFails = 0;
+    researchUnlocked = false;
+    watchN = 0;
+    lastWatchAt = 0;
+    routeLogged = false;
+    candStage = '';
+    candN = 0;
+    stopped = false;
+    holdTimers.forEach(clearTimeout);
+    holdTimers = [];
     completed = new Set();
     lastStage = '';
     saveCfg();
@@ -1220,12 +1430,30 @@
     syncUI();
   }
 
+  // Payment hold ke liye reminder (v1.8.0): ~4:00 aur ~1:00 pe notification —
+  // background tab mein bhi awaaz/vibrate se pata chalega.
+  function scheduleHoldReminders(mmss) {
+    holdTimers.forEach(clearTimeout);
+    holdTimers = [];
+    const p = String(mmss).split(':');
+    const total = Number(p[0]) * 60 + Number(p[1]);
+    if (!isFinite(total) || total <= 0) return;
+    [240, 60].forEach((sec) => {
+      if (total <= sec + 20) return; // itna time hi nahi bacha
+      holdTimers.push(setTimeout(() => {
+        notify('⏳ PAY KARO — ' + Math.round(sec / 60) + ' MIN BACHA',
+          'Seat chali jayegi — abhi pay karo (payment main kabhi nahi karunga)');
+      }, (total - sec) * 1000));
+    });
+    log('payment reminders set: ~4:00 aur ~1:00 pe (hold ' + mmss + ')', 'warn');
+  }
+
   function stopAtPayment() {
     if (stopped) return;
     stopped = true;
     stop();
     const t = norm(textOf(document.body));
-    const m = t.match(/reserved for the next\s*(\d{1,2}:\d{2})/);
+    const m = t.match(/(?:reserved for the next|seats? (?:are )?safe for)\s*(\d{1,2}:\d{2})/);
     const timer = m ? ' · bacha hua time: ' + m[1] : '';
     const box = document.createElement('div');
     box.id = PREFIX + 'stop';
@@ -1241,6 +1469,9 @@
     });
     document.body.appendChild(box);
     box.querySelector('#' + PREFIX + 'stop-close').onclick = () => box.remove();
+    notify('🛑 PAYMENT — AB AAP KHUD KARO',
+      'Sab fill ho gaya. Payment/captcha/OTP kabhi nahi chhoota.' + timer);
+    if (m) scheduleHoldReminders(m[1]);
   }
 
   /* ------------------------------------------------------------------ *
@@ -1287,7 +1518,7 @@
   panel.id = PREFIX + 'panel';
   panel.innerHTML =
     '<h3>⚓ Lakshadweep Assistant</h3>' +
-    '<div class="sub">Personal use · payment aap karoge</div>' +
+    '<div class="sub">Waitlist watcher · payment aap karoge</div>' +
     '<label>From</label><input type="text" id="' + PREFIX + 'from">' +
     '<label>To</label><input type="text" id="' + PREFIX + 'to">' +
     '<div class="row"><div><label>Date (DD/MM/YYYY)</label><input type="text" id="' + PREFIX + 'date"></div>' +
@@ -1376,7 +1607,7 @@
   function findOverlays() {
     const out = [];
     for (const el of document.body.querySelectorAll('div, section, form, aside, dialog')) {
-      if (el.id === PREFIX + 'stop') continue; // apna red stop banner
+      if (el.id === PREFIX + 'stop' || el.id === PREFIX + 'notify') continue; // apne banner
       if (el.closest('#' + PREFIX + 'panel') || el.closest('#' + PREFIX + 'bubble')) continue;
       if (isHidden(el)) continue;
       const st = getComputedStyle(el);
@@ -1590,6 +1821,16 @@
 
   document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape' && CFG.armed) { stop(); log('ESC → kill switch', 'warn'); }
+  });
+
+  // Background tab mein timers throttle hote hain — foreground aate hi
+  // loop ko turant chalu karo (best-effort, v1.8.0).
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState !== 'visible') return;
+    if (CFG.armed && !aborted && !fatalStop && !running) {
+      log('tab foreground — loop dobara chalu', 'warn');
+      loop();
+    }
   });
 
   watchModals();

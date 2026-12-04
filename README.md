@@ -1,6 +1,6 @@
 # Lakshadweep Booking Assistant (Userscript)
 
-> **Status (v1.7.0): live verified end-to-end** — Search → BUNK → passengers → seat → dialog checkbox → CONFIRM SEATS → contact PROCEED → 🛑 payment stop. Payment kabhi automate nahi hota.
+> **Status (v1.8.0): waitlist watcher live** — Search → BUNK → passengers → seat → dialog checkbox → CONFIRM SEATS (reject pe fresh seat retry) → contact PROCEED → 🛑 payment stop + hold reminders. Payment kabhi automate nahi hota.
 
 IRCTC Lakshadweep portal (`https://lakshadweep.irctc.co.in`) ke liye ek personal-use userscript. Yeh **app bhi nahi, alag website bhi nahi** — ek chhota JS file hai jo Tampermonkey ke through portal ke andar hi chalta hai, isliye floating panel dikha sakta hai aur form interact kar sakta hai.
 
@@ -13,12 +13,12 @@ IRCTC Lakshadweep portal (`https://lakshadweep.irctc.co.in`) ke liye ek personal
 ## Kya karta hai
 
 1. Search form fill (From / To / Date)
-2. Results pe aapki class (default `BUNK`) available hone ka wait (2–3 sec poll)
+2. **Waitlist watcher** — class full ho (`WL0` / `not available`) toh har 5s poll; seat ya waitlist slot khulte hi 🔔 notification (system + beep + vibrate + banner) + turant booking aage. Notification booking ko kabhi block nahi karta
 3. Class click
 4. Saved passengers tick (config se, ya blank chhod do to pehla unchecked)
 5. **Pehla vacant seat** select (DOM order mein, koi preference rule nahi; 1–200+ numbers support)
-6. CONFIRM SEATS → Contact PROCEED
-7. **🛑 PAYMENT pe hard stop** — red banner, timer dikhaega, aap manually pay karo
+6. CONFIRM SEATS → reject toast (`waitlist` / `not eligible`) pe **failed seat chhod ke fresh seat pick + retry** (3 attempts)
+7. Contact PROCEED → **🛑 PAYMENT pe hard stop** — red banner + 🔔 notification + hold timer ke ~4:00 aur ~1:00 pe reminder, aap manually pay karo
 
 ## Kya nahi karta
 
