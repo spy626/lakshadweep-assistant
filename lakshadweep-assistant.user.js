@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Lakshadweep Booking Assistant
 // @namespace    https://lakshadweep.irctc.co.in
-// @version      1.8.4
+// @version      1.8.5
 // @description  Personal-use booking helper: waitlist watcher, saved passengers, first vacant seat, stop at payment.
 // @author       local
 // @match        https://lakshadweep.irctc.co.in/*
@@ -63,14 +63,35 @@
 
   // v1.8.4: availability bina login bhi aati hai, lekin booking click pe site
   // /login bhej deti hai (seat miss). Isliye ARM pe warn karte hain.
-  function isLoggedIn() {
+  // v1.8.5: token required nahi — site cookie-session bhi use karti hai, isliye
+  // sirf `isAuthenticated` (ya user/token) kaafi hai. Warna logged-in hone pe
+  // bhi false "LOGIN KARO" warning aati thi.
+  function authState() {
     try {
       const raw = localStorage.getItem('auth-storage');
-      if (!raw) return false;
-      const s = JSON.parse(raw);
-      const st = s && s.state ? s.state : s;
-      return !!(st && st.isAuthenticated && st.token);
-    } catch (e) { return false; }
+      if (raw) {
+        const s = JSON.parse(raw);
+        const st = (s && s.state) ? s.state : s;
+        if (!st) return { loggedIn: false, desc: 'auth-storage empty' };
+        const loggedIn = st.isAuthenticated === true || !!st.user || !!st.token;
+        return {
+          loggedIn: loggedIn,
+          desc: 'isAuthenticated=' + !!st.isAuthenticated + ' token=' + !!st.token + ' user=' + !!st.user,
+        };
+      }
+    } catch (e) {
+      return { loggedIn: false, desc: 'auth-storage parse error' };
+    }
+    // Fallback: auth-storage missing ho par header pe logout/profile ho to
+    // logged-in maano (cookie session).
+    try {
+      if (/logout|my bookings/.test(pageText())) return { loggedIn: true, desc: 'header fallback' };
+    } catch (e) { /* ignore */ }
+    return { loggedIn: false, desc: 'auth-storage missing' };
+  }
+
+  function isLoggedIn() {
+    return authState().loggedIn;
   }
 
   /* ------------------------------------------------------------------ *
@@ -109,6 +130,7 @@
   let refreshFails = 0;
   let refreshing = false;
   let loginAlerted = false;
+  let loginWarned = false;
   let reloadReason = '';
 
   const PREFIX = 'lkp-';
@@ -746,7 +768,8 @@
     setWatchStatus((loggedIn ? '' : 'LOGIN? ') + state + ' · #' + watchN);
     if (watchN === 1) {
       log(CFG.travelClass + ' full/waitlist — watcher ON (5s poll)', 'warn');
-      if (!loggedIn) {
+      if (!loggedIn && !loginWarned) {
+        loginWarned = true;
         notify('🔐 LOGIN KARO',
           'Availability watch chal rahi hai, par seat khulte hi site login maangegi — abhi login kar lo.');
       }
@@ -1707,8 +1730,11 @@
     lastStage = '';
     saveCfg();
     syncUI();
-    if (!isLoggedIn()) {
-      log('⚠ logged out — availability watch chalegi, par booking pe site login maangegi (abhi login kar lo)', 'err');
+    const auth = authState();
+    loginWarned = false;
+    if (!auth.loggedIn) {
+      loginWarned = true;
+      log('⚠ logged out (' + auth.desc + ') — availability watch chalegi, par booking pe site login maangegi (abhi login kar lo)', 'err');
       notify('🔐 LOGIN KARO', 'ARM se pehle login kar lo — warna seat khulte hi login page aayega.');
     }
     loop();

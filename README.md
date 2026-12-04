@@ -1,6 +1,6 @@
 # Lakshadweep Booking Assistant (Userscript)
 
-> **Status (v1.8.4): search fast + login warning** — From/To/Date ab fixed sleeps ki jagah readiness-wait se set hote hain (~2–4s instead of 6–7s; click pacing same). Watcher har ~15s **in-place refetch** karta hai (pencil → "Edit Your Search" → SEARCH = site ka `refetchVoyages()`, koi reload nahi), fail pe 3 attempts ke baad reload fallback. Availability bina login bhi real aati hai, lekin booking click pe site login maangti hai — ARM pe logged-out ho to 🔔 warning + chip `LOGIN?`. Refresh-dialog ka dump spam band. Payment kabhi automate nahi hota.
+> **Status (v1.8.5): search fast + login warning fix** — From/To/Date readiness-wait se set hote hain (~2–4s instead of 6–7s; click pacing same). Watcher har ~15s **in-place refetch** karta hai (pencil → "Edit Your Search" → SEARCH = site ka `refetchVoyages()`, koi reload nahi), fail pe 3 attempts ke baad reload fallback. Availability bina login bhi real aati hai, lekin booking click pe site login maangti hai — ARM pe logged-out ho to 🔔 warning + chip `LOGIN?` (v1.8.5: token required nahi, cookie-session bhi detect hota hai; duplicate warning band). Refresh-dialog ka dump spam band. Payment kabhi automate nahi hota.
 
 IRCTC Lakshadweep portal (`https://lakshadweep.irctc.co.in`) ke liye ek personal-use userscript. Yeh **app bhi nahi, alag website bhi nahi** — ek chhota JS file hai jo Tampermonkey ke through portal ke andar hi chalta hai, isliye floating panel dikha sakta hai aur form interact kar sakta hai.
 
