@@ -1779,7 +1779,7 @@
       } catch (e) {
         log('error: ' + (e && e.message ? e.message : e), 'err');
       }
-      await sleep(600);
+      await sleep(500);
     }
     running = false;
     if (aborted) log('stopped');
