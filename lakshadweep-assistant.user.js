@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Lakshadweep Booking Assistant
 // @namespace    https://lakshadweep.irctc.co.in
-// @version      1.8.11
+// @version      1.8.12
 // @description  Personal-use booking helper: waitlist watcher, saved passengers, first vacant seat, stop at payment.
 // @author       local
 // @match        https://lakshadweep.irctc.co.in/*
@@ -168,7 +168,7 @@
     }
     return false;
   }
-  const humanDelay = () => sleep(300 + Math.floor(Math.random() * 400));
+  const humanDelay = () => sleep(120 + Math.floor(Math.random() * 180));
 
   function isHidden(el) {
     if (!el) return true;
@@ -1191,8 +1191,8 @@
   // Tick ke baad React dialog ko re-render karta hai — tab tak wait karo.
   // Success signal: dialog band, ya "Seat No - -" (number khaali), ya checkbox disabled.
   async function waitForSeatAssign() {
-    for (let i = 0; i < 10; i++) {
-      await sleep(400);
+    for (let i = 0; i < 20; i++) {
+      await sleep(150);
       const d = findDialog();
       if (!d) return true;
       const t = norm(textOf(d));
@@ -1205,7 +1205,7 @@
   async function closeDialog(dlg, why) {
     const closeBtn = findButtons('close', dlg)[0] || dlg.querySelector('button');
     if (closeBtn) await clickEl(closeBtn, 'dialog close' + (why ? ' (' + why + ')' : ''));
-    await sleep(450);
+    await sleep(150);
   }
   // Kai UIs mein onClick naam ke parent div pe hota hai, isliye har level try karte hain.
   function dialogPassengerCandidates(dlg) {
@@ -1397,7 +1397,8 @@
           return selected;
         }
       } else fails = 0;
-      await sleep(800);
+      // Dialog ya seat-count change ka fast wait.
+      await waitFor(() => !!findDialog() || selectedSeatCount() > selected, 1200, 80);
     }
 
     return Math.max(selected, (seatCounter() || { selected: 0 }).selected, selectedSeatCount());
@@ -1587,16 +1588,17 @@
       //   toast clear → stage settle → failed seat chhod ke fresh pick → retry.
       for (let attempt = 1; attempt <= 3; attempt++) {
         if (attempt === 1) {
-          // Seat assign ke turant baad mat dabao — server ko sync hone do.
-          await sleep(1500);
+          // Seat assign ke turant baad server sync ka chhota wait (poll).
+          await sleep(400);
+          await waitFor(() => !findErrorToast(), 1200, 120);
           if (logErrorToast('pehle se: ')) {
-            log('toast ka wait (max 6s)', 'warn');
-            await waitToastClear(6000);
+            log('toast ka wait (max 4s)', 'warn');
+            await waitToastClear(4000);
           }
         } else {
           log('CONFIRM SEATS retry ' + attempt + '/3 (fresh seat pick)', 'warn');
           if (await waitToastClear(8000)) log('toast abhi bhi hai — 3s aur', 'warn');
-          await sleep(1500);
+          await sleep(600);
           logErrorToast('retry pe: ');
           const stNow = currentStage();
           if (stNow === 'CONTACT' || stNow === 'PAYMENT') { log('CONFIRM SEATS ✓ → ' + stNow); return true; }
@@ -1608,15 +1610,15 @@
               continue;
             }
             log('seats ready ✓ · ' + selected + '/' + target);
-            await sleep(1500);
+            await sleep(400);
           } else {
             log('stage abhi ' + stNow + ' — seat re-pick skip', 'warn');
           }
         }
 
         let btn = findConfirmSeatsBtn();
-        for (let i = 0; i < 20 && btn && btn.disabled; i++) {
-          await sleep(400);
+        for (let i = 0; i < 30 && btn && btn.disabled; i++) {
+          await sleep(150);
           btn = findConfirmSeatsBtn();
         }
         if (!btn) { logConfirmSeatsBtns(''); log('CONFIRM SEATS nahi mila', 'err'); return false; }
@@ -1632,8 +1634,8 @@
         await clickEl(btn, 'CONFIRM SEATS');
 
         let fail = '';
-        for (let i = 0; i < 14; i++) {
-          await sleep(700);
+        for (let i = 0; i < 24; i++) {
+          await sleep(250);
           const st = currentStage();
           if (st === 'CONTACT' || st === 'PAYMENT') { log('CONFIRM SEATS ✓ → ' + st); return true; }
           fail = logErrorToast();
