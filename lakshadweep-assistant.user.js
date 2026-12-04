@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Lakshadweep Booking Assistant
 // @namespace    https://lakshadweep.irctc.co.in
-// @version      1.8.9
+// @version      1.8.10
 // @description  Personal-use booking helper: waitlist watcher, saved passengers, first vacant seat, stop at payment.
 // @author       local
 // @match        https://lakshadweep.irctc.co.in/*
@@ -813,13 +813,21 @@
 
   function seatCandidates() {
     const re = /^(\d{1,3})\s*-?\s*([a-z])(\s+(vacant|available|booked|selected|sold|occupied|unavailable|reserved))?$/i;
+    const numOnly = /^(\d{1,3})$/;
     const map = new Map();
     for (const el of document.querySelectorAll('g, button, a, [role="button"], rect, text, tspan, image, div, span')) {
       if (isHidden(el) || el.closest('#' + PREFIX + 'panel') || el.closest('#' + PREFIX + 'bubble')) continue;
       const t = norm(textOf(el));
       if (!t || t.length > 30) continue;
       const aria = norm(el.getAttribute && el.getAttribute('aria-label'));
-      if (!re.test(t) && !(/\d/.test(t) && /seat/.test(aria))) continue;
+      const inSvg = !!(el.closest && el.closest('svg'));
+      let ok = re.test(t) || (/\d/.test(t) && /seat/.test(aria));
+      // FIRST CLASS / kuch layouts me sirf number hota hai ("11") — SVG seat map ke andar allow.
+      if (!ok && inSvg && numOnly.test(t)) {
+        const n = Number(t);
+        ok = n > 0 && n <= 300;
+      }
+      if (!ok) continue;
       const unit = seatUnit(el);
       if (!map.has(unit)) map.set(unit, t);
     }
@@ -1359,15 +1367,20 @@
       }
 
       // 2) Agla vacant seat click karo (pehle try ki seats chhod ke).
-      let seats = seatCandidates().filter(isVacantSeat)
+      let allSeats = seatCandidates();
+      let seats = allSeats.filter(isVacantSeat)
         .filter((s) => !assignedLabels.has(seatLabelOf(s)));
       if (!seats.length && assignedLabels.size) {
         log('excluded seats bhi khatam — full re-pick', 'warn');
         assignedLabels.clear();
-        seats = seatCandidates().filter(isVacantSeat);
+        seats = allSeats.filter(isVacantSeat);
       }
       if (!seats.length) {
-        log('vacant seats khatam — ' + selected + '/' + target, 'err');
+        log('vacant seats khatam — ' + selected + '/' + target + ' (total=' + allSeats.length + ')', 'err');
+        if (allSeats.length === 0) {
+          seatDump();
+          envDump();
+        }
         return selected;
       }
       const s = seats[0];
