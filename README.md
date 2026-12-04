@@ -1,6 +1,6 @@
 # Lakshadweep Booking Assistant (Userscript)
 
-> **Status (v1.8.3): watcher ab khud availability refresh karta hai** — site ka results page kabhi auto-update nahi hota (code: `refetchOnWindowFocus/Mount/Reconnect` sab `false`, koi polling/websocket nahi), isliye watcher har ~15s **in-place refetch** karta hai: pencil → "Edit Your Search" → SEARCH (= site ka apna `refetchVoyages()`, koi page reload nahi → login/log safe). Fail pe 3 attempts ke baad reload fallback (auto-resume). Search → BUNK → passengers → seat → dialog checkbox → CONFIRM SEATS **aur PROCEED dono pe reject retry** → contact PROCEED (asli payment page verify) → 🛑 payment stop + hold reminders. ⚓ bubble pe live watcher status (`WL0 · #12`). Payment kabhi automate nahi hota.
+> **Status (v1.8.4): search fast + login warning** — From/To/Date ab fixed sleeps ki jagah readiness-wait se set hote hain (~2–4s instead of 6–7s; click pacing same). Watcher har ~15s **in-place refetch** karta hai (pencil → "Edit Your Search" → SEARCH = site ka `refetchVoyages()`, koi reload nahi), fail pe 3 attempts ke baad reload fallback. Availability bina login bhi real aati hai, lekin booking click pe site login maangti hai — ARM pe logged-out ho to 🔔 warning + chip `LOGIN?`. Refresh-dialog ka dump spam band. Payment kabhi automate nahi hota.
 
 IRCTC Lakshadweep portal (`https://lakshadweep.irctc.co.in`) ke liye ek personal-use userscript. Yeh **app bhi nahi, alag website bhi nahi** — ek chhota JS file hai jo Tampermonkey ke through portal ke andar hi chalta hai, isliye floating panel dikha sakta hai aur form interact kar sakta hai.
 
@@ -12,7 +12,7 @@ IRCTC Lakshadweep portal (`https://lakshadweep.irctc.co.in`) ke liye ek personal
 
 ## Kya karta hai
 
-1. Search form fill (From / To / Date)
+1. Search form fill (From / To / Date — readiness-wait, ~2–4s)
 2. **Waitlist watcher + auto refresh** — class full ho (`WL0` / `not available`) toh har 5s DOM poll; **har ~15s in-place availability refresh** (pencil → "Edit Your Search" → SEARCH = site ka `refetchVoyages()`, koi reload nahi; 3 fail pe reload fallback). Seat ya waitlist slot khulte hi 🔔 notification (system + beep + vibrate + banner) + turant booking aage. Notification booking ko kabhi block nahi karta. Session expire hone pe `/login` pe watcher ruk kar alert deta hai — reload loop kabhi nahi.
 3. Class click
 4. Saved passengers tick (config se, ya blank chhod do to pehla unchecked)

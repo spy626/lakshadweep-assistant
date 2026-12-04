@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Lakshadweep Booking Assistant
 // @namespace    https://lakshadweep.irctc.co.in
-// @version      1.8.3
+// @version      1.8.4
 // @description  Personal-use booking helper: waitlist watcher, saved passengers, first vacant seat, stop at payment.
 // @author       local
 // @match        https://lakshadweep.irctc.co.in/*
@@ -61,6 +61,18 @@
     } catch (e) { /* storage blocked - settings stay for this tab only */ }
   }
 
+  // v1.8.4: availability bina login bhi aati hai, lekin booking click pe site
+  // /login bhej deti hai (seat miss). Isliye ARM pe warn karte hain.
+  function isLoggedIn() {
+    try {
+      const raw = localStorage.getItem('auth-storage');
+      if (!raw) return false;
+      const s = JSON.parse(raw);
+      const st = s && s.state ? s.state : s;
+      return !!(st && st.isAuthenticated && st.token);
+    } catch (e) { return false; }
+  }
+
   /* ------------------------------------------------------------------ *
    * Runtime state
    * ------------------------------------------------------------------ */
@@ -107,6 +119,18 @@
 
   const norm = (s) => String(s == null ? '' : s).replace(/\s+/g, ' ').trim().toLowerCase();
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  // v1.8.4: fixed sleep ki jagah readiness ka wait — element ready hote hi
+  // aage badho (max timeout tak), warna timeout pe false. Isse premature
+  // click nahi hota aur search 2–3x fast ho jata hai.
+  async function waitFor(fn, timeoutMs, intervalMs) {
+    const t0 = Date.now();
+    const limit = timeoutMs || 1200;
+    while (Date.now() - t0 < limit) {
+      try { if (fn()) return true; } catch (e) { /* ignore */ }
+      await sleep(intervalMs || 60);
+    }
+    return false;
+  }
   const humanDelay = () => sleep(300 + Math.floor(Math.random() * 400));
 
   function isHidden(el) {
@@ -335,6 +359,19 @@
     return null;
   }
 
+  // waitFor ke andar log spam na ho — silent check (asli click se pehle
+  // findOptionIn ek baar chalta hai).
+  function optionReady(root, value) {
+    if (!root) return false;
+    const q = norm(value).toLowerCase();
+    if (!q) return false;
+    const items = Array.from(root.querySelectorAll(
+      '[role="option"], [cmdk-item], [data-radix-collection-item]'
+    )).filter((el) => !isHidden(el));
+    if (!items.length) return false;
+    return items.some((el) => norm(textOf(el)).toLowerCase().includes(q));
+  }
+
   // Radix Select ka popover uske trigger button ke aria-controls se milta hai —
   // isse galat (ya stale) dropdown mein option click hone se bachte hain.
   function popoverFor(combo) {
@@ -409,39 +446,48 @@
     if (readVal().toLowerCase() === want) { log(label + ' ✓ pehle se = ' + value); return true; }
 
     for (let attempt = 1; attempt <= 2; attempt++) {
+      const t0 = Date.now();
       log(label + ' combo: ' + describe(target) + ' · ab="' + readVal() +
         '" · label=' + (comboLabelOf(target) || '?') + (attempt > 1 ? ' · retry' : ''));
 
       await clickEl(target, label + ' port dropdown');
-      await sleep(750);
-      const pop = popoverFor(target);
+      // v1.8.4: fixed 750ms ki jagah popover ready hone ka wait.
+      const popReady = await waitFor(() => !!popoverFor(target), 1200, 60);
+      const pop = popReady ? popoverFor(target) : null;
       if (!pop) {
         log(label + ' popover khula hi nahi — retry', 'warn');
         await clickEl(target, label + ' dropdown band');
-        await sleep(450);
+        await sleep(250);
         continue;
       }
       const input = popoverInputIn(pop);
       if (input) {
         input.focus();
         setNativeValue(input, value);
-        await sleep(850);
+        // Filter hone ka wait — matching option dikhte hi aage.
+        await waitFor(() => optionReady(popoverFor(target) || pop, value), 1200, 60);
+      } else {
+        await waitFor(() => optionReady(popoverFor(target) || pop, value), 800, 60);
       }
-      const opt = findOptionIn(pop, value);
+      const opt = findOptionIn(popoverFor(target) || pop, value);
       if (!opt) {
         log(label + ': "' + value + '" ka option nahi mila (popover scope)', 'warn');
         await clickEl(target, label + ' dropdown band');
-        await sleep(450);
+        await sleep(250);
         continue;
       }
       log(label + ' option: ' + describe(opt));
       await clickEl(opt, label + ' = ' + value);
-      await sleep(750);
+      // v1.8.4: selection commit hone ka wait (fixed 750ms nahi).
+      await waitFor(() => readVal().toLowerCase().includes(want), 1000, 60);
 
       const got = readVal();
-      if (got.toLowerCase().includes(want)) { log(label + ' ✓ set = ' + got); return true; }
+      if (got.toLowerCase().includes(want)) {
+        log(label + ' ✓ set = ' + got + ' (' + ((Date.now() - t0) / 1000).toFixed(1) + 's)');
+        return true;
+      }
       log(label + ' verify fail: "' + got + '" ≠ "' + value + '" — retry', 'warn');
-      if (popoverFor(target)) { await clickEl(target, label + ' dropdown band'); await sleep(450); }
+      if (popoverFor(target)) { await clickEl(target, label + ' dropdown band'); await sleep(250); }
     }
     log(label + ' set nahi ho paya (' + value + ')', 'err');
     return false;
@@ -479,19 +525,24 @@
     log('date input: ' + describe(input) + ' readOnly=' + input.readOnly);
     if (CFG.dryRun) { highlight(input, 'date = ' + value); return true; }
     if (!input.readOnly) {
+      const t0 = Date.now();
       input.focus();
       setNativeValue(input, value);
-      await sleep(450);
-      if (norm(input.value).includes(norm(value)) || norm(input.value).length >= 8) {
-        log('date typed ✓ → ' + input.value);
+      // v1.8.4: fixed 450ms ki jagah value commit hone ka wait.
+      const typed = await waitFor(
+        () => norm(input.value).includes(norm(value)) || norm(input.value).length >= 8,
+        600, 50
+      );
+      if (typed) {
+        log('date typed ✓ → ' + input.value + ' (' + ((Date.now() - t0) / 1000).toFixed(1) + 's)');
         return true;
       }
     }
     log('date type nahi chala — calendar khol raha hoon');
     await clickEl(input, 'date field');
-    await sleep(750);
+    await waitFor(() => !!document.querySelector('[role="grid"]'), 900, 60);
     const ok = await pickCalendarDay(value);
-    await sleep(400);
+    if (ok) await waitFor(() => norm(input.value).length >= 8, 700, 60);
     return ok;
   }
 
@@ -691,9 +742,15 @@
     if (lastWatchAt && elapsed < 5000) await sleep(5000 - elapsed);
     lastWatchAt = Date.now();
     watchN++;
-    setWatchStatus(state + ' · #' + watchN);
-    if (watchN === 1) log(CFG.travelClass + ' full/waitlist — watcher ON (5s poll)', 'warn');
-    else if (watchN % 6 === 0) log('watch #' + watchN + ' · ' + state + ' — abhi seat nahi', 'warn');
+    const loggedIn = isLoggedIn();
+    setWatchStatus((loggedIn ? '' : 'LOGIN? ') + state + ' · #' + watchN);
+    if (watchN === 1) {
+      log(CFG.travelClass + ' full/waitlist — watcher ON (5s poll)', 'warn');
+      if (!loggedIn) {
+        notify('🔐 LOGIN KARO',
+          'Availability watch chal rahi hai, par seat khulte hi site login maangegi — abhi login kar lo.');
+      }
+    } else if (watchN % 6 === 0) log('watch #' + watchN + ' · ' + state + ' — abhi seat nahi', 'warn');
 
     // v1.8.3: har 3rd tick (~15s) availability fresh karo — site ka DOM
     // apne aap kabhi update nahi hota (seat khulne ka pata hi nahi chalta).
@@ -1650,6 +1707,10 @@
     lastStage = '';
     saveCfg();
     syncUI();
+    if (!isLoggedIn()) {
+      log('⚠ logged out — availability watch chalegi, par booking pe site login maangegi (abhi login kar lo)', 'err');
+      notify('🔐 LOGIN KARO', 'ARM se pehle login kar lo — warna seat khulte hi login page aayega.');
+    }
     loop();
   }
 
@@ -1940,6 +2001,12 @@
         timer = null;
         const roots = findOverlays();
         if (!roots.length) { lastSig = ''; return; }
+        // v1.8.4: apna hi refresh dialog ("Edit Your Search") dump na karo —
+        // warna har 15s pe 40-line dump log bharta hai.
+        if (refreshing || roots.some((r) => /edit your search/.test(norm(textOf(r))))) {
+          lastSig = '';
+          return;
+        }
         // Countdown ("safe for 04:59") jaise badalte text ignore — digits hata do.
         const sig = roots.map((r) => norm(textOf(r)).slice(0, 120).replace(/\d+/g, '#')).join(' || ');
         const now = Date.now();
