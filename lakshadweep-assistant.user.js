@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Lakshadweep Booking Assistant
 // @namespace    https://lakshadweep.irctc.co.in
-// @version      1.8.2
+// @version      1.8.3
 // @description  Personal-use booking helper: waitlist watcher, saved passengers, first vacant seat, stop at payment.
 // @author       local
 // @match        https://lakshadweep.irctc.co.in/*
@@ -88,6 +88,16 @@
   let candStage = '';
   let candN = 0;
   let routeLogged = false;
+  // v1.8.3: site khud availability refresh nahi karti (refetchOnWindowFocus/
+  // OnMount/OnReconnect sab false, koi polling/websocket nahi). Isliye watcher
+  // results page ka in-place refetch karta hai: pencil → "Edit Your Search" →
+  // SEARCH (site code: same params → sirf refetchVoyages(), koi reload nahi).
+  // Fail hone pe 3 attempts ke baad page reload fallback (auto-resume proven).
+  let refreshN = 0;
+  let refreshFails = 0;
+  let refreshing = false;
+  let loginAlerted = false;
+  let reloadReason = '';
 
   const PREFIX = 'lkp-';
 
@@ -560,6 +570,120 @@
     return out.length ? pack(out[0], 'UNKNOWN', null, norm(textOf(out[0]))) : null;
   }
 
+  /* --- v1.8.3: results availability refresh ------------------------- *
+   * Site ka code: results page pe pencil → "Edit Your Search" dialog →
+   * same params pe SEARCH dabane se sirf refetchVoyages() chalta hai
+   * (koi navigation/reload nahi). Isse DOM fresh hota hai, login safe
+   * rehta hai aur log bhi nahi udta.
+   * ------------------------------------------------------------------ */
+
+  // Results header ka pencil button (mobile "Edit Your Search" trigger).
+  function findEditSearchBtn() {
+    const own = (el) => el.closest('#' + PREFIX + 'panel') || el.closest('#' + PREFIX + 'bubble');
+    for (const svg of Array.from(document.querySelectorAll('svg'))) {
+      if (own(svg) || isHidden(svg)) continue;
+      const isPencil = /pencil/i.test(classOf(svg)) ||
+        Array.from(svg.querySelectorAll('path'))
+          .some((p) => /^M21\.174/i.test(p.getAttribute('d') || ''));
+      if (!isPencil) continue;
+      const btn = svg.closest('button, a, [role="button"]');
+      if (btn && !isHidden(btn)) return btn;
+    }
+    return null;
+  }
+
+  function dialogSearchBtn(dlg) {
+    if (!dlg) return null;
+    const btns = Array.from(dlg.querySelectorAll('button, [role="button"], input[type="submit"]'))
+      .filter((el) => !isHidden(el));
+    const byText = btns.find((el) => {
+      const t = norm(textOf(el) || el.value || '');
+      return /search|खोज|शोध/.test(t) && !/searching|checking/.test(t);
+    });
+    if (byText) return byText;
+    return btns.find((el) => (el.type || el.getAttribute('type')) === 'submit') || null;
+  }
+
+  async function refreshAvailability() {
+    if (refreshing) return false;
+    refreshing = true;
+    try {
+      refreshN++;
+      if (CFG.dryRun) {
+        log('refresh #' + refreshN + ' (dry) — in-place refetch skip, sirf DOM poll', 'warn');
+        return true;
+      }
+      const pencil = findEditSearchBtn();
+      if (!pencil) {
+        log('refresh #' + refreshN + ': pencil (Edit Your Search) nahi mila', 'warn');
+        return false;
+      }
+      await clickEl(pencil, 'refresh pencil');
+      let dlg = null;
+      for (let i = 0; i < 12; i++) {
+        await sleep(250);
+        dlg = findDialog();
+        if (dlg) break;
+      }
+      if (!dlg) {
+        log('refresh #' + refreshN + ': Edit Your Search dialog nahi khula', 'warn');
+        return false;
+      }
+      let btn = dialogSearchBtn(dlg);
+      for (let i = 0; i < 10 && btn && (btn.disabled || btn.getAttribute('aria-disabled') === 'true'); i++) {
+        await sleep(300);
+        const dNow = findDialog() || dlg;
+        btn = dialogSearchBtn(dNow);
+      }
+      if (!btn) {
+        log('refresh #' + refreshN + ': dialog mein SEARCH nahi mila', 'warn');
+        const d0 = findDialog();
+        if (d0) { try { await closeDialog(d0); } catch (e) { /* ignore */ } }
+        return false;
+      }
+      if (btn.disabled || btn.getAttribute('aria-disabled') === 'true') {
+        log('refresh #' + refreshN + ': SEARCH abhi disabled (site busy) — next tick', 'warn');
+        const d2 = findDialog();
+        if (d2) { try { await closeDialog(d2); } catch (e) { /* ignore */ } }
+        return true; // fail count nahi badhao — warna busy site pe reload ho jayega
+      }
+      await clickEl(btn, 'refresh SEARCH');
+      // Site: onClose() → refetchVoyages() — dialog band hona = submit chala.
+      let closed = false;
+      for (let i = 0; i < 12; i++) {
+        await sleep(250);
+        if (!findDialog()) { closed = true; break; }
+      }
+      if (!closed) {
+        log('refresh #' + refreshN + ': SEARCH ke baad dialog band nahi hua', 'warn');
+        const d1 = findDialog();
+        if (d1) { try { await closeDialog(d1); } catch (e) { /* ignore */ } }
+        return false;
+      }
+      await sleep(900); // refetch/render ko thoda time
+      log('refresh #' + refreshN + ' (in-place) — availability fresh', 'warn');
+      return true;
+    } catch (e) {
+      log('refresh #' + refreshN + ' error: ' + (e && e.message ? e.message : e), 'err');
+      return false;
+    } finally {
+      refreshing = false;
+    }
+  }
+
+  // Fallback: in-place refresh 3 baar fail → page reload (v1.8.1 auto-resume
+  // se loop khud wapas chalu ho jata hai). Login localStorage token se safe.
+  function reloadForRefresh() {
+    if (CFG.dryRun) { log('reload fallback (dry) — skip', 'warn'); return; }
+    try { sessionStorage.setItem('lkp_reload_reason', 'refresh fallback'); } catch (e) { /* ignore */ }
+    log('reload → fresh availability (auto-resume chalega)', 'warn');
+    setTimeout(() => { try { location.reload(); } catch (e) { /* ignore */ } }, 500);
+  }
+
+  function isLoginPage() {
+    return /\/login\b/.test(location.pathname.toLowerCase());
+  }
+
   // Waitlist watcher: seat full ho toh 5s pe poll — log throttled, seat
   // khulte hi RESULTS handler notify + aage badhta hai (yeh sirf pacing hai).
   async function watchTick(state) {
@@ -570,6 +694,16 @@
     setWatchStatus(state + ' · #' + watchN);
     if (watchN === 1) log(CFG.travelClass + ' full/waitlist — watcher ON (5s poll)', 'warn');
     else if (watchN % 6 === 0) log('watch #' + watchN + ' · ' + state + ' — abhi seat nahi', 'warn');
+
+    // v1.8.3: har 3rd tick (~15s) availability fresh karo — site ka DOM
+    // apne aap kabhi update nahi hota (seat khulne ka pata hi nahi chalta).
+    if (watchN % 3 !== 0) return;
+    const ok = await refreshAvailability();
+    if (ok) { refreshFails = 0; return; }
+    refreshFails++;
+    if (refreshFails < 3) return;
+    refreshFails = 0;
+    reloadForRefresh();
   }
 
   // Seat map: SVG <g> groups ke andar <text> me "1 L", "2 U" labels.
@@ -1446,6 +1580,18 @@
     aborted = false;
     log('Assistant started' + (CFG.dryRun ? ' (DRY RUN)' : ''));
     while (!aborted && CFG.armed && !fatalStop) {
+      // v1.8.3: session expire hone pe site khud /login bhej deti hai. Wahan
+      // watcher kabhi reload/refresh na kare (warna login loop) — sirf alert.
+      if (isLoginPage()) {
+        if (!loginAlerted) {
+          loginAlerted = true;
+          setWatchStatus('LOGIN chahiye');
+          notify('🔐 LOGIN CHAHIYE',
+            'Session expire ho gaya — manually login karo. Login ke baad auto-resume ho jayega.');
+        }
+        await sleep(2000);
+        continue;
+      }
       const s = currentStage();
       // Stage hysteresis (v1.8.0): naya stage 2 consecutive ticks same ho
       // tabhi act karo — transition ke beech ka ek-tick blip ignore hota hai
@@ -1493,6 +1639,10 @@
     candStage = '';
     candN = 0;
     stopped = false;
+    refreshN = 0;
+    refreshFails = 0;
+    refreshing = false;
+    loginAlerted = false;
     holdTimers.forEach(clearTimeout);
     holdTimers = [];
     setWatchStatus('');
@@ -1640,10 +1790,14 @@
 
   const $ = (id) => document.getElementById(PREFIX + id);
 
-  function log(msg, kind) {
-    const el = $( 'log' );
+  // v1.8.3: log sessionStorage mein bhi save — reload fallback ke baad bhi
+  // Copy log poori history deti hai (refresh → auto-resume → watch chain).
+  const LOG_KEY = 'lkp_assistant_log';
+  const LOG_MAX = 200;
+
+  function renderLogLine(time, msg, kind) {
+    const el = $('log');
     if (!el) return;
-    const time = new Date().toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
     const color = kind === 'err' ? '#c62828' : kind === 'warn' ? '#e65100' : '#264';
     const line = document.createElement('div');
     line.style.color = color;
@@ -1651,6 +1805,28 @@
     el.appendChild(line);
     while (el.childNodes.length > 120) el.removeChild(el.firstChild);
     el.scrollTop = el.scrollHeight;
+  }
+
+  function log(msg, kind) {
+    const time = new Date().toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+    renderLogLine(time, msg, kind);
+    try {
+      const raw = sessionStorage.getItem(LOG_KEY);
+      const arr = raw ? JSON.parse(raw) : [];
+      arr.push({ t: time, m: msg, k: kind || '' });
+      while (arr.length > LOG_MAX) arr.shift();
+      sessionStorage.setItem(LOG_KEY, JSON.stringify(arr));
+    } catch (e) { /* storage full/blocked — panel log phir bhi chalta hai */ }
+  }
+
+  function restoreLog() {
+    try {
+      const raw = sessionStorage.getItem(LOG_KEY);
+      if (!raw) return;
+      const arr = JSON.parse(raw);
+      if (!Array.isArray(arr)) return;
+      arr.forEach((x) => renderLogLine(x.t, x.m, x.k));
+    } catch (e) { /* ignore */ }
   }
 
   // Debug: page pe jo bhi visible inputs/buttons hain unki detail log karo.
@@ -1950,6 +2126,12 @@
   bubble.addEventListener('pointerup', () => { dragging = false; });
 
   syncUI();
+  restoreLog();
+  try {
+    reloadReason = sessionStorage.getItem('lkp_reload_reason') || '';
+    if (reloadReason) sessionStorage.removeItem('lkp_reload_reason');
+  } catch (e) { /* ignore */ }
+  if (reloadReason) log('page reload hua (' + reloadReason + ') — purana log restore', 'warn');
   log('ready · ' + CFG.from + ' → ' + CFG.to + ' · ' + CFG.travelClass);
 
   // v1.8.1: reload ke baad armed state mila toh loop khud chalu —
