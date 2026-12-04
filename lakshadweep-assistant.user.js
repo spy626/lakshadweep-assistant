@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Lakshadweep Booking Assistant
 // @namespace    https://lakshadweep.irctc.co.in
-// @version      1.8.5
+// @version      1.8.6
 // @description  Personal-use booking helper: waitlist watcher, saved passengers, first vacant seat, stop at payment.
 // @author       local
 // @match        https://lakshadweep.irctc.co.in/*
@@ -66,27 +66,42 @@
   // v1.8.5: token required nahi — site cookie-session bhi use karti hai, isliye
   // sirf `isAuthenticated` (ya user/token) kaafi hai. Warna logged-in hone pe
   // bhi false "LOGIN KARO" warning aati thi.
+  // v1.8.6: agar auth-storage stale/empty ho par header mein Logout dikh raha
+  // ho to bhi logged-in maano (cookie session / hydration delay).
+  function headerLoggedIn() {
+    try {
+      return Array.from(document.querySelectorAll('button, a')).some((el) => {
+        if (isHidden(el)) return false;
+        const t = norm(textOf(el));
+        return t === 'logout' || t === 'my bookings';
+      });
+    } catch (e) { return false; }
+  }
+
   function authState() {
     try {
       const raw = localStorage.getItem('auth-storage');
       if (raw) {
         const s = JSON.parse(raw);
         const st = (s && s.state) ? s.state : s;
-        if (!st) return { loggedIn: false, desc: 'auth-storage empty' };
-        const loggedIn = st.isAuthenticated === true || !!st.user || !!st.token;
-        return {
-          loggedIn: loggedIn,
-          desc: 'isAuthenticated=' + !!st.isAuthenticated + ' token=' + !!st.token + ' user=' + !!st.user,
-        };
+        if (st) {
+          const loggedIn = st.isAuthenticated === true || !!st.user || !!st.token;
+          const desc = 'isAuthenticated=' + !!st.isAuthenticated +
+            ' token=' + !!st.token + ' user=' + !!st.user;
+          if (loggedIn) return { loggedIn: true, desc: desc };
+          if (headerLoggedIn()) return { loggedIn: true, desc: desc + ' + header fallback' };
+          return { loggedIn: false, desc: desc };
+        }
+        if (headerLoggedIn()) return { loggedIn: true, desc: 'auth-storage empty + header fallback' };
+        return { loggedIn: false, desc: 'auth-storage empty' };
       }
     } catch (e) {
+      if (headerLoggedIn()) return { loggedIn: true, desc: 'auth-storage parse error + header fallback' };
       return { loggedIn: false, desc: 'auth-storage parse error' };
     }
-    // Fallback: auth-storage missing ho par header pe logout/profile ho to
+    // Fallback: auth-storage missing ho par header pe logout/my bookings ho to
     // logged-in maano (cookie session).
-    try {
-      if (/logout|my bookings/.test(pageText())) return { loggedIn: true, desc: 'header fallback' };
-    } catch (e) { /* ignore */ }
+    if (headerLoggedIn()) return { loggedIn: true, desc: 'header fallback' };
     return { loggedIn: false, desc: 'auth-storage missing' };
   }
 
@@ -2015,6 +2030,23 @@
     dumpOverlays(roots);
   }
 
+  function shouldDumpOverlay(root) {
+    const txt = norm(textOf(root));
+    if (!txt) return false;
+    // Refresh dialog — hum khud kholte hain, dump bekaar.
+    if (/edit your search/.test(txt)) return false;
+    // Port dropdown / combobox list (sirf options) — noisy.
+    const opts = root.querySelectorAll('[role="option"], [cmdk-item], [data-radix-collection-item]').length;
+    const btns = root.querySelectorAll('button, [role="button"], [role="radio"]').length;
+    if (opts > 0 && btns === 0 && !/confirm|proceed|select passenger|seat no|payment|waitlist|not eligible|sold/.test(txt)) return false;
+    // Toast / notification (react-hot-toast etc.) — chhota info, dump nahi.
+    if (root.id === '_rht_toaster' || root.closest('[id*="toaster"]') || root.getAttribute('role') === 'status') return false;
+    if (/login successful|redirecting|copied|saved|updated successfully/.test(txt) && txt.length < 140) return false;
+    // Header/menu drawer (logout/my bookings etc.) — actionable nahi.
+    if (/logout/.test(txt) && /my bookings|passengers|home/.test(txt) && !/confirm|proceed|payment|seat/.test(txt)) return false;
+    return true;
+  }
+
   // Seat tap ke baad modal khud khulta hai — us waqt auto-capture karo.
   // Isse ⚓ dabane ki zaroorat nahi (tap se modal band ho sakta hai).
   function watchModals() {
@@ -2027,21 +2059,19 @@
         timer = null;
         const roots = findOverlays();
         if (!roots.length) { lastSig = ''; return; }
-        // v1.8.4: apna hi refresh dialog ("Edit Your Search") dump na karo —
-        // warna har 15s pe 40-line dump log bharta hai.
-        if (refreshing || roots.some((r) => /edit your search/.test(norm(textOf(r))))) {
-          lastSig = '';
-          return;
-        }
+        // v1.8.4+: apna refresh dialog ya noisy overlay dump na karo.
+        if (refreshing) { lastSig = ''; return; }
+        const actionable = roots.filter(shouldDumpOverlay);
+        if (!actionable.length) { lastSig = ''; return; }
         // Countdown ("safe for 04:59") jaise badalte text ignore — digits hata do.
-        const sig = roots.map((r) => norm(textOf(r)).slice(0, 120).replace(/\d+/g, '#')).join(' || ');
+        const sig = actionable.map((r) => norm(textOf(r)).slice(0, 120).replace(/\d+/g, '#')).join(' || ');
         const now = Date.now();
         if (!sig || sig === lastSig) return;
         if (now - lastAt < 5000) return; // spam control
         lastSig = sig;
         lastAt = now;
         log('modal pakda — auto dump', 'warn');
-        dumpOverlays(roots);
+        dumpOverlays(actionable);
       }, 600);
     });
     try { mo.observe(document.body, { childList: true, subtree: true }); } catch (e) { /* ignore */ }
