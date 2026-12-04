@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Lakshadweep Booking Assistant
 // @namespace    https://lakshadweep.irctc.co.in
-// @version      1.8.7
+// @version      1.8.8
 // @description  Personal-use booking helper: waitlist watcher, saved passengers, first vacant seat, stop at payment.
 // @author       local
 // @match        https://lakshadweep.irctc.co.in/*
@@ -1645,11 +1645,19 @@
       };
       for (let attempt = 1; attempt <= 3; attempt++) {
         const btn = findProceedNear('contact information');
-        if (!btn) { log('PROCEED (contact) nahi mila', 'err'); return false; }
+        if (!btn) {
+          // Button gayab ho gaya — ho sakta hai payment/loading me chala gaya.
+          for (let i = 0; i < 10; i++) {
+            if (paymentReady()) { log('CONTACT ✓ → PAYMENT'); stopAtPayment(); return true; }
+            await sleep(500);
+          }
+          log('PROCEED (contact) nahi mila', 'err');
+          return false;
+        }
         await clickEl(btn, 'PROCEED (contact)' + (attempt > 1 ? ' retry ' + attempt + '/3' : ''));
         let fail = '';
         let okPay = false;
-        for (let i = 0; i < 16; i++) {
+        for (let i = 0; i < 20; i++) {
           await sleep(500);
           if (paymentReady()) { okPay = true; break; }
           fail = logErrorToast();
@@ -1667,6 +1675,12 @@
           log('CONTACT PROCEED reject: "' + fail.slice(0, 140) + '" — retry hoga', 'err');
           await waitToastClear(6000);
         } else {
+          // Button gayab but payment marker abhi nahi — thoda aur wait.
+          for (let i = 0; i < 8; i++) {
+            if (paymentReady()) { okPay = true; break; }
+            await sleep(500);
+          }
+          if (okPay) { log('CONTACT ✓ → PAYMENT'); stopAtPayment(); return true; }
           log('PROCEED (contact) ke baad payment nahi aaya — retry', 'warn');
         }
         await humanDelay();
