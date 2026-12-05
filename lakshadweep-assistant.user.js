@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Lakshadweep Booking Assistant
 // @namespace    https://lakshadweep.irctc.co.in
-// @version      1.8.15
+// @version      1.8.16
 // @description  Personal-use booking helper: waitlist watcher, saved passengers, first vacant seat, stop at payment.
 // @author       local
 // @match        https://lakshadweep.irctc.co.in/*
@@ -1368,6 +1368,7 @@
       }
 
       // 2) Agla vacant seat click karo (pehle try ki seats chhod ke).
+      // v1.8.16: center/middle preference — edge/first seats par race zyada hoti hai.
       let allSeats = seatCandidates();
       let seats = allSeats.filter(isVacantSeat)
         .filter((s) => !assignedLabels.has(seatLabelOf(s)));
@@ -1384,7 +1385,10 @@
         }
         return selected;
       }
-      const s = seats[0];
+      const mid = Math.floor((seats.length - 1) / 2);
+      const ranked = seats.map((el, i) => ({ el, i, d: Math.abs(i - mid) }))
+        .sort((a, b) => a.d - b.d || a.i - b.i);
+      const s = ranked[0].el;
       const label = seatLabelOf(s);
       assignedLabels.add(label);
       log('seat try → ' + label + ' (' + selected + '/' + target + ')');
