@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Lakshadweep Booking Assistant
 // @namespace    https://lakshadweep.irctc.co.in
-// @version      1.8.14
+// @version      1.8.15
 // @description  Personal-use booking helper: waitlist watcher, saved passengers, first vacant seat, stop at payment.
 // @author       local
 // @match        https://lakshadweep.irctc.co.in/*
@@ -565,21 +565,22 @@
       const t0 = Date.now();
       input.focus();
       setNativeValue(input, value);
-      // v1.8.4: fixed 450ms ki jagah value commit hone ka wait.
       const typed = await waitFor(
         () => norm(input.value).includes(norm(value)) || norm(input.value).length >= 8,
-        600, 50
+        350, 40
       );
       if (typed) {
         log('date typed ✓ → ' + input.value + ' (' + ((Date.now() - t0) / 1000).toFixed(1) + 's)');
         return true;
       }
     }
+    const t0 = Date.now();
     log('date type nahi chala — calendar khol raha hoon');
     await clickEl(input, 'date field');
-    await waitFor(() => !!document.querySelector('[role="grid"]'), 900, 60);
+    await waitFor(() => !!document.querySelector('[role="grid"], [role="dialog"] button'), 500, 40);
     const ok = await pickCalendarDay(value);
-    if (ok) await waitFor(() => norm(input.value).length >= 8, 700, 60);
+    if (ok) await waitFor(() => norm(input.value).length >= 8, 400, 40);
+    if (ok) log('date ✓ set = ' + (input.value || value) + ' (' + ((Date.now() - t0) / 1000).toFixed(1) + 's)');
     return ok;
   }
 
