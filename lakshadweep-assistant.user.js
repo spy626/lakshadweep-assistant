@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Lakshadweep Booking Assistant
 // @namespace    https://lakshadweep.irctc.co.in
-// @version      1.8.16
+// @version      1.8.17
 // @description  Personal-use booking helper: waitlist watcher, saved passengers, first vacant seat, stop at payment.
 // @author       local
 // @match        https://lakshadweep.irctc.co.in/*
@@ -773,17 +773,17 @@
     return /\/login\b/.test(location.pathname.toLowerCase());
   }
 
-  // Waitlist watcher: seat full ho toh 5s pe poll — log throttled, seat
+  // Waitlist watcher: seat full ho toh 4s pe poll — log throttled, seat
   // khulte hi RESULTS handler notify + aage badhta hai (yeh sirf pacing hai).
   async function watchTick(state) {
     const elapsed = Date.now() - lastWatchAt;
-    if (lastWatchAt && elapsed < 5000) await sleep(5000 - elapsed);
+    if (lastWatchAt && elapsed < 4000) await sleep(4000 - elapsed);
     lastWatchAt = Date.now();
     watchN++;
     const loggedIn = isLoggedIn();
     setWatchStatus((loggedIn ? '' : 'LOGIN? ') + state + ' · #' + watchN);
     if (watchN === 1) {
-      log(CFG.travelClass + ' full/waitlist — watcher ON (5s poll)', 'warn');
+      log(CFG.travelClass + ' full/waitlist — watcher ON (4s poll)', 'warn');
       if (!loggedIn && !loginWarned) {
         loginWarned = true;
         notify('🔐 LOGIN KARO',
@@ -791,8 +791,7 @@
       }
     } else if (watchN % 6 === 0) log('watch #' + watchN + ' · ' + state + ' — abhi seat nahi', 'warn');
 
-    // v1.8.3: har 3rd tick (~15s) availability fresh karo — site ka DOM
-    // apne aap kabhi update nahi hota (seat khulne ka pata hi nahi chalta).
+    // Har 3rd tick (~12s) availability fresh karo (pencil -> Edit Your Search -> SEARCH).
     if (watchN % 3 !== 0) return;
     const ok = await refreshAvailability();
     if (ok) { refreshFails = 0; return; }
