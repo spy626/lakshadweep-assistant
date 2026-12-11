@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Lakshadweep Booking Assistant
 // @namespace    https://lakshadweep.irctc.co.in
-// @version      1.8.17
+// @version      1.8.18
 // @description  Personal-use booking helper: waitlist watcher, saved passengers, first vacant seat, stop at payment.
 // @author       local
 // @match        https://lakshadweep.irctc.co.in/*
@@ -1604,7 +1604,19 @@
           if (await waitToastClear(8000)) log('toast abhi bhi hai — 3s aur', 'warn');
           await sleep(600);
           logErrorToast('retry pe: ');
-          const stNow = currentStage();
+          let stNow = currentStage();
+          if (stNow === 'CONTACT' || stNow === 'PAYMENT') { log('CONFIRM SEATS ✓ → ' + stNow); return true; }
+          // Reject ke baad site kabhi /trip/cart ya UNKNOWN transition me chali jati hai;
+          // thoda wait karo — SEATS wapas aaye to fresh seat pick karo.
+          if (stNow !== 'SEATS') {
+            log('stage abhi ' + stNow + ' — SEATS wapas aane ka wait (max 10s)', 'warn');
+            const back = await waitFor(() => {
+              const s = currentStage();
+              return s === 'SEATS' || s === 'CONTACT' || s === 'PAYMENT';
+            }, 10000, 250);
+            stNow = currentStage();
+            if (!back) log('SEATS wapas nahi aaya (' + stNow + ')', 'warn');
+          }
           if (stNow === 'CONTACT' || stNow === 'PAYMENT') { log('CONFIRM SEATS ✓ → ' + stNow); return true; }
           if (stNow === 'SEATS') {
             log('failed seats chhod ke dobara pick (' + assignedLabels.size + ' exclude)', 'warn');
