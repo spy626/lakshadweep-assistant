@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Lakshadweep Booking Assistant
 // @namespace    https://lakshadweep.irctc.co.in
-// @version      1.8.18
+// @version      1.8.19
 // @description  Personal-use booking helper: waitlist watcher, saved passengers, first vacant seat, stop at payment.
 // @author       local
 // @match        https://lakshadweep.irctc.co.in/*
@@ -812,7 +812,10 @@
   }
 
   function seatCandidates() {
-    const re = /^(\d{1,3})\s*-?\s*([a-z])(\s+(vacant|available|booked|selected|sold|occupied|unavailable|reserved))?$/i;
+    // v1.8.19: FIRST CLASS / naye layouts me label 2-letter suffix ("11 RL",
+    // "11 LL") hota hai — pehle sirf single letter match hota tha, isliye
+    // seat map empty lagta tha (total=0) aur booking aage nahi badhti thi.
+    const re = /^(\d{1,3})\s*-?\s*([a-z]{1,2})(\s+(vacant|available|booked|selected|sold|occupied|unavailable|reserved))?$/i;
     const numOnly = /^(\d{1,3})$/;
     const map = new Map();
     for (const el of document.querySelectorAll('g, button, a, [role="button"], rect, text, tspan, image, div, span')) {
@@ -838,30 +841,85 @@
   }
 
   function isGrayish(rgb) {
-    const m = String(rgb).match(/rgba?\((\d+),\s*(\d+),\s*(\d+)/);
-    if (!m) return false;
-    const [r, g, b] = [Number(m[1]), Number(m[2]), Number(m[3])];
-    return Math.max(r, g, b) - Math.min(r, g, b) < 22 && r > 120 && r < 225;
+    const s = String(rgb || '').trim().toLowerCase();
+    let r, g, b;
+    const m = s.match(/rgba?\((\d+),\s*(\d+),\s*(\d+)/);
+    if (m) {
+      [r, g, b] = [Number(m[1]), Number(m[2]), Number(m[3])];
+    } else {
+      const h = s.match(/^#([0-9a-f]{6})$/);
+      if (!h) return false;
+      const n = parseInt(h[1], 16);
+      r = (n >> 16) & 255; g = (n >> 8) & 255; b = n & 255;
+    }
+    return Math.max(r, g, b) - Math.min(r, g, b) < 22 && r > 120 && r < 235;
+  }
+
+  // Selected seat teal fill hota hai — HTML tile ke bg pe bhi check karo.
+  function isTealish(c) {
+    const s = String(c || '').trim().toLowerCase();
+    const m = s.match(/rgba?\((\d+),\s*(\d+),\s*(\d+)/);
+    let r, g, b;
+    if (m) {
+      [r, g, b] = [Number(m[1]), Number(m[2]), Number(m[3])];
+    } else {
+      const h = s.match(/^#([0-9a-f]{6})$/);
+      if (!h) return false;
+      const n = parseInt(h[1], 16);
+      r = (n >> 16) & 255; g = (n >> 8) & 255; b = n & 255;
+    }
+    return r < 60 && g > 120 && b > 150;
+  }
+
+  // HTML seat tile (non-SVG): label span ke upar wala box jisme background/
+  // border hota hai. SVG me seatUnit (g) hi tile hai.
+  function seatTile(el) {
+    const unit = seatUnit(el);
+    if (!unit || (unit.closest && unit.closest('svg'))) return unit;
+    let cur = unit;
+    for (let i = 0; i < 3 && cur; i++) {
+      const st = getComputedStyle(cur);
+      const bg = st.backgroundColor;
+      if ((bg && bg !== 'rgba(0, 0, 0, 0)' && bg !== 'transparent') ||
+          st.borderTopWidth !== '0px' || cur.tagName === 'BUTTON' ||
+          cur.getAttribute('role') === 'button') return cur;
+      cur = cur.parentElement;
+    }
+    return unit;
   }
 
   function isVacantSeat(el) {
-    if (el.disabled || el.getAttribute('aria-disabled') === 'true') return false;
+    const unit = seatUnit(el);
+    const tile = seatTile(el);
+    const isOff = (x) => !!x && (x.disabled || x.getAttribute('aria-disabled') === 'true');
+    if (isOff(unit) || isOff(tile)) return false;
     // Selected seat map pe number ki jagah ✓ dikhata hai.
     if (/[✓✔]/.test(seatLabelOf(el))) return false;
-    const st = getComputedStyle(el);
+    const st = getComputedStyle(tile);
+    const ust = getComputedStyle(unit);
     // SVG seat: booked seat pe cursor not-allowed + gray rect hota hai.
-    if (st.cursor === 'not-allowed') return false;
-    if (Number(st.opacity) < 0.55) return false;
-    const rect = el.querySelector ? el.querySelector('rect') : null;
-    if (rect) {
-      const fill = norm(rect.getAttribute('fill') || '');
-      if (fill === '#ccc' || fill === '#cccccc' || fill === 'gray' || fill === 'grey') return false;
-      // Selected seat solid teal fill hota hai (vacant = white/none fill).
-      if (/^#00a7c5$/i.test(fill) || /^#00a8c4$/i.test(fill)) return false;
+    if (st.cursor === 'not-allowed' || ust.cursor === 'not-allowed') return false;
+    if (Number(st.opacity) < 0.55 || Number(ust.opacity) < 0.55) return false;
+    const rects = [];
+    for (const x of [unit, tile]) {
+      if (x && x.querySelector && !rects.includes(x)) {
+        const r = x.querySelector('rect');
+        if (r) rects.push(r);
+      }
     }
-    const cls = classOf(el) + ' ' + classOf(el.parentElement);
+    for (const rect of rects) {
+      const fill = norm(rect.getAttribute('fill') || getComputedStyle(rect).fill || '');
+      if (!fill || fill === 'none') continue;
+      // Booked seat gray fill (hex ya rgb dono).
+      if (fill === 'gray' || fill === 'grey' || isGrayish(fill)) return false;
+      // Selected seat solid teal fill hota hai (vacant = white/none fill).
+      if (isTealish(fill)) return false;
+    }
+    const cls = [tile, unit, tile.parentElement, unit.parentElement]
+      .map((x) => classOf(x)).join(' ');
     if (/booked|selected|occupied|sold|disabled|taken|unavailable|reserved/i.test(cls)) return false;
-    return !isGrayish(st.backgroundColor);
+    if (isTealish(st.backgroundColor) || isTealish(ust.backgroundColor)) return false;
+    return !isGrayish(st.backgroundColor) && !isGrayish(ust.backgroundColor);
   }
 
   // Kitne seats already selected hain — map pe ✓ mark hota hai (ye seats
@@ -2042,15 +2100,18 @@
   // Seat map ke asli elements dikhao — label format, class, colour, cursor.
   function seatDump() {
     log('--- SEAT DUMP ---', 'warn');
-    const short = Array.from(document.querySelectorAll('button, a, [role="button"], div, span, li, td'))
+    const short = Array.from(document.querySelectorAll('button, a, [role="button"], div, span, li, td, text, tspan'))
       .filter((el) => !isHidden(el) && !el.closest('#' + PREFIX + 'panel'))
       .map((el) => ({ el, t: String(el.textContent || '').replace(/\s+/g, ' ').trim() }))
       .filter((x) => x.t.length > 0 && x.t.length <= 14 && /\d/.test(x.t));
     log('short numeric elements: ' + short.length, 'warn');
     short.slice(0, 16).forEach((x, i) => {
       const st = getComputedStyle(x.el);
+      const rect = x.el.querySelector && x.el.querySelector('rect');
+      const fill = rect ? norm(rect.getAttribute('fill') || getComputedStyle(rect).fill || '') : '';
       log('S' + i + ' "' + x.t + '" ' + describe(x.el) +
         ' cur=' + st.cursor + ' bg=' + st.backgroundColor +
+        (fill ? ' fill=' + fill : '') +
         ' w=' + Math.round(x.el.getBoundingClientRect().width));
     });
     log('buttons/role=button total: ' + document.querySelectorAll('button, [role="button"]').length);
@@ -2191,7 +2252,7 @@
     seatCls.slice(0, 8).forEach((el, i) => log('C' + i + ' <' + el.tagName.toLowerCase() + '> ' + describe(el)));
     const seatish = Array.from(document.querySelectorAll('*')).filter((el) => {
       const t = norm(textOf(el));
-      return (/^\d{1,3}\s*-?\s*[a-z]$/.test(t)) || /seat/.test(norm(el.getAttribute && el.getAttribute('aria-label')));
+      return (/^\d{1,3}\s*-?\s*[a-z]{1,2}$/.test(t)) || /seat/.test(norm(el.getAttribute && el.getAttribute('aria-label')));
     });
     log('seat-like (any tag): ' + seatish.length, 'warn');
     seatish.slice(0, 10).forEach((el, i) => log(
