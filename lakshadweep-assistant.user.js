@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Lakshadweep Booking Assistant
 // @namespace    https://lakshadweep.irctc.co.in
-// @version      1.8.20
+// @version      1.8.21
 // @description  Personal-use booking helper: waitlist watcher, saved passengers, first vacant seat, stop at payment.
 // @author       local
 // @match        https://lakshadweep.irctc.co.in/*
@@ -305,7 +305,7 @@
     return err || 'unknown click error';
   }
 
-  async function clickEl(el, label) {
+  async function clickEl(el, label, fast) {
     if (!el) { log('missing: ' + label, 'err'); return false; }
     const off = el.disabled || el.getAttribute('aria-disabled') === 'true';
     if (CFG.dryRun) {
@@ -314,7 +314,7 @@
     }
     if (off) { log('disabled hai: ' + label, 'err'); return false; }
     try { el.scrollIntoView({ block: 'center', inline: 'center' }); } catch (e) { /* SVG par nahi hota */ }
-    await humanDelay();
+    if (!fast) await humanDelay();
     const err = fireClick(el);
     if (err) { log('click failed: ' + label + ' [' + describe(el) + '] · ' + err, 'err'); return false; }
     log('clicked → ' + label);
@@ -1250,9 +1250,10 @@
 
   // Tick ke baad React dialog ko re-render karta hai — tab tak wait karo.
   // Success signal: dialog band, ya "Seat No - -" (number khaali), ya checkbox disabled.
+  // v1.8.21: 50ms poll (pehle 150ms) — assign jaldi detect.
   async function waitForSeatAssign() {
-    for (let i = 0; i < 20; i++) {
-      await sleep(150);
+    for (let i = 0; i < 40; i++) {
+      await sleep(50);
       const d = findDialog();
       if (!d) return true;
       const t = norm(textOf(d));
@@ -1264,8 +1265,8 @@
 
   async function closeDialog(dlg, why) {
     const closeBtn = findButtons('close', dlg)[0] || dlg.querySelector('button');
-    if (closeBtn) await clickEl(closeBtn, 'dialog close' + (why ? ' (' + why + ')' : ''));
-    await sleep(150);
+    if (closeBtn) await clickEl(closeBtn, 'dialog close' + (why ? ' (' + why + ')' : ''), true);
+    await sleep(40);
   }
   // Kai UIs mein onClick naam ke parent div pe hota hai, isliye har level try karte hain.
   function dialogPassengerCandidates(dlg) {
@@ -1343,6 +1344,16 @@
     return '';
   }
 
+  // v1.8.21: CONFIRM ke baad halka outcome check — poora body clone nahi.
+  // CONTACT page pe PROCEED button hota hai aur CONFIRM SEATS gayab.
+  function confirmOutcomeLight() {
+    const path = location.pathname.toLowerCase();
+    if (path.includes('payment') || path.includes('/pay') ||
+        findButtons('proceed to pay').length || findButtons('pay now').length) return 'PAYMENT';
+    if (!findConfirmSeatsBtn() && findButtons('proceed').length) return 'CONTACT';
+    return '';
+  }
+
   // Seat selection loop — SEATS handler aur CONFIRM-reject recovery dono
   // isko chalate hain (v1.8.0). assignedLabels = is booking mein already try
   // ki seats — reject ke baad unhe chhod ke agla vacant seat pick hota hai.
@@ -1352,6 +1363,15 @@
     log('select: selected ' + selected + '/' + target + ' (map ✓ = ' + selectedSeatCount() + ')');
     let guard = 0;
     let fails = 0;
+    // v1.8.21: ek round me seat list ek baar scan; DOM badla (re-render/stale
+    // ref) ya click fail hua to turant fresh scan fallback.
+    let seatCache = null;
+    const getSeats = (force) => {
+      if (force || !seatCache || seatCache.some((s) => !s.isConnected)) {
+        seatCache = seatCandidates();
+      }
+      return seatCache;
+    };
 
     while (selected < target && guard++ < 30) {
       // 1) Agar naam-picker dialog khula hai — usme passenger choose karo.
@@ -1387,7 +1407,7 @@
           const cands = dialogPassengerCandidates(dlg);
           if (cands.length) {
             for (const el of cands.slice(0, 6)) {
-              await clickEl(el, 'dialog passenger: ' + norm(textOf(el)).slice(0, 26));
+              await clickEl(el, 'dialog passenger: ' + norm(textOf(el)).slice(0, 26), true);
               if (await waitForSeatAssign()) { assigned = true; break; }
             }
           } else {
@@ -1400,7 +1420,7 @@
           const box = dlg.querySelector('input[type="checkbox"]');
           const lab = box && box.parentElement;
           if (lab && findDialog()) {
-            await clickEl(lab, 'passenger label (last try)');
+            await clickEl(lab, 'passenger label (last try)', true);
             assigned = await waitForSeatAssign();
           }
         }
@@ -1428,13 +1448,23 @@
 
       // 2) Agla vacant seat click karo (pehle try ki seats chhod ke).
       // v1.8.16: center/middle preference — edge/first seats par race zyada hoti hai.
-      let allSeats = seatCandidates();
-      let seats = allSeats.filter(isVacantSeat)
+      const pickVacant = (list) => list.filter(isVacantSeat)
         .filter((s) => !assignedLabels.has(seatLabelOf(s)));
+      let allSeats = getSeats(false);
+      let seats = pickVacant(allSeats);
       if (!seats.length && assignedLabels.size) {
         log('excluded seats bhi khatam — full re-pick', 'warn');
         assignedLabels.clear();
-        seats = allSeats.filter(isVacantSeat);
+        seats = pickVacant(allSeats);
+      }
+      if (!seats.length) {
+        // Cache stale ho sakta hai (map/React update) — ek fresh scan.
+        allSeats = getSeats(true);
+        seats = pickVacant(allSeats);
+        if (!seats.length && assignedLabels.size) {
+          assignedLabels.clear();
+          seats = pickVacant(allSeats);
+        }
       }
       if (!seats.length) {
         log('vacant seats khatam — ' + selected + '/' + target + ' (total=' + allSeats.length + ')', 'err');
@@ -1451,9 +1481,10 @@
       const label = seatLabelOf(s);
       assignedLabels.add(label);
       log('seat try → ' + label + ' (' + selected + '/' + target + ')');
-      const ok = await clickEl(s, 'seat ' + label);
+      const ok = await clickEl(s, 'seat ' + label, true);
       if (!ok) {
         fails++;
+        seatCache = null; // stale ref ho sakta hai — agla try fresh scan
         if (fails >= 3) {
           fatalStop = true;
           log('3 baar click fail — assistant band (Esc dabao)', 'err');
@@ -1461,8 +1492,9 @@
           return selected;
         }
       } else fails = 0;
-      // Dialog ya seat-count change ka fast wait.
-      await waitFor(() => !!findDialog() || selectedSeatCount() > selected, 1200, 80);
+      // Dialog ya seat-count change ka fast wait (v1.8.21: 50ms poll).
+      const moved = await waitFor(() => !!findDialog() || selectedSeatCount() > selected, 1200, 50);
+      if (!moved) seatCache = null; // click ka asar nahi — fresh scan fallback
     }
 
     return Math.max(selected, (seatCounter() || { selected: 0 }).selected, selectedSeatCount());
@@ -1706,13 +1738,12 @@
           return false;
         }
 
-        await humanDelay();
-        await clickEl(btn, 'CONFIRM SEATS');
+        await clickEl(btn, 'CONFIRM SEATS', true);
 
         let fail = '';
-        for (let i = 0; i < 24; i++) {
-          await sleep(250);
-          const st = currentStage();
+        for (let i = 0; i < 50; i++) {
+          await sleep(100);
+          const st = confirmOutcomeLight();
           if (st === 'CONTACT' || st === 'PAYMENT') { log('CONFIRM SEATS ✓ → ' + st); return true; }
           fail = logErrorToast();
           if (fail) break;
