@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Lakshadweep Booking Assistant
 // @namespace    https://lakshadweep.irctc.co.in
-// @version      1.8.22
+// @version      1.8.23
 // @description  Personal-use booking helper: waitlist watcher, saved passengers, first vacant seat, stop at payment.
 // @author       local
 // @match        https://lakshadweep.irctc.co.in/*
@@ -1274,7 +1274,14 @@
   async function closeDialog(dlg, why) {
     const closeBtn = findButtons('close', dlg)[0] || dlg.querySelector('button');
     if (closeBtn) await clickEl(closeBtn, 'dialog close' + (why ? ' (' + why + ')' : ''), true);
-    await sleep(40);
+    // v1.8.23: dialog band hone (DOM se hatne) ka wait — warna purana dialog
+    // agle loop me phir "already assigned" dikh ke baar-baar close hota tha.
+    if (!(await waitFor(() => !findDialog(), 500, 40))) {
+      const d2 = findDialog();
+      const b2 = d2 && (findButtons('close', d2)[0] || d2.querySelector('button'));
+      if (b2) { fireClick(b2); await waitFor(() => !findDialog(), 400, 40); }
+    }
+    return !findDialog();
   }
   // Kai UIs mein onClick naam ke parent div pe hota hai, isliye har level try karte hain.
   function dialogPassengerCandidates(dlg) {
@@ -1308,11 +1315,27 @@
     return out;
   }
 
+  // v1.8.23: payment CTA ka aria-label bhi padho — button ka text "pay & confirm"
+  // hota hai jabki aria-label "Proceed to pay" (pehle sirf text check hota tha).
+  function hasPayCta() {
+    const btns = document.querySelectorAll('button, [role="button"], input[type="submit"], a');
+    for (const el of btns) {
+      if (isHidden(el)) continue;
+      if (el.closest('#' + PREFIX + 'panel') || el.closest('#' + PREFIX + 'bubble') ||
+          el.closest('#' + PREFIX + 'stop') || el.closest('#' + PREFIX + 'notify')) continue;
+      if (el.disabled || el.getAttribute('aria-disabled') === 'true') continue;
+      const txt = norm(textOf(el) || el.value || '');
+      const aria = norm(el.getAttribute('aria-label') || '');
+      if (/proceed to pay|pay now/.test(aria) || /^pay\s*&\s*confirm$/.test(txt)) return el;
+    }
+    return null;
+  }
+
   function currentStage() {
     const t = pageText();
     const path = location.pathname.toLowerCase();
     if (path.includes('payment') || path.includes('/pay') ||
-        findButtons('proceed to pay').length || findButtons('pay now').length) return 'PAYMENT';
+        findButtons('proceed to pay').length || findButtons('pay now').length || hasPayCta()) return 'PAYMENT';
 
     // Passenger pehle: unticked boxes + passenger-list markers.
     // "Travelling Passengers" contact page pe bhi dikhta hai, isliye ADD NEW / counter use karo.
@@ -1357,7 +1380,7 @@
   function confirmOutcomeLight() {
     const path = location.pathname.toLowerCase();
     if (path.includes('payment') || path.includes('/pay') ||
-        findButtons('proceed to pay').length || findButtons('pay now').length) return 'PAYMENT';
+        findButtons('proceed to pay').length || findButtons('pay now').length || hasPayCta()) return 'PAYMENT';
     if (!findConfirmSeatsBtn() && findButtons('proceed').length) return 'CONTACT';
     return '';
   }
@@ -1800,7 +1823,7 @@
       // Verify (v1.8.2): asli payment hold timer dikhe tabhi stop banner —
       // PROCEED reject pe bhi pehle jaisa galat "payment ready" nahi dikhega.
       const paymentReady = () => {
-        if (currentStage() === 'PAYMENT') return true;
+        if (currentStage() === 'PAYMENT' || hasPayCta()) return true;
         return /seats? (?:are )?safe for\s*\d|reserved for the next\s*\d/.test(pageText());
       };
       for (let attempt = 1; attempt <= 3; attempt++) {
