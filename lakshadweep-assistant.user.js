@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Lakshadweep Booking Assistant
 // @namespace    https://lakshadweep.irctc.co.in
-// @version      1.8.21
+// @version      1.8.22
 // @description  Personal-use booking helper: waitlist watcher, saved passengers, first vacant seat, stop at payment.
 // @author       local
 // @match        https://lakshadweep.irctc.co.in/*
@@ -629,19 +629,27 @@
     }
     out.sort((a, b) => textOf(a).length - textOf(b).length);
     // State parse chhote wrapper se, click ke liye upar chadh ke clickable card pakdo.
+    // v1.8.22: site ka class card asli me <a href="/app/trip/cart?..."> hota hai
+    // (Next Link) — wrapper/text pe click se React onClick/navigation nahi chalta.
     const pack = (el, state, count, t) => {
       let cur = el;
-      for (let hop = 0; cur && hop < 5; hop++) {
-        const cls = String(cur.className || '');
+      let anchor = null;
+      let clickable = null;
+      for (let hop = 0; cur && hop < 7; hop++) {
+        const cls = classOf(cur);
         const st = getComputedStyle(cur);
-        const clickableTag = cur.tagName === 'BUTTON' || cur.tagName === 'A' ||
-          cur.getAttribute('role') === 'button' || st.cursor === 'pointer';
-        if (clickableTag || /card|select|option|book|fare|details/i.test(cls)) {
-          return { el: cur, state, count, text: t };
+        const isAnchor = cur.tagName === 'A' && !!cur.getAttribute('href');
+        if (isAnchor && !anchor) anchor = cur;
+        if (!clickable && (cur.tagName === 'BUTTON' || isAnchor ||
+            cur.getAttribute('role') === 'button' || st.cursor === 'pointer' ||
+            /card|select|option|book|fare|details/i.test(cls))) {
+          clickable = cur;
         }
         cur = cur.parentElement;
       }
-      return { el, state, count, text: t };
+      const target = anchor || clickable || el;
+      const href = anchor ? String(anchor.getAttribute('href') || '').trim() : '';
+      return { el: target, anchor, href, state, count, text: t };
     };
     for (const el of out) {
       const t = norm(textOf(el));
@@ -1130,7 +1138,7 @@
   // v1.8.0: waitlist rejections bhi pakdo (video se):
   //   "cannot add 1 waitlist passenger(s). only 0 waitlist seat(s) available."
   //   "one or more selected seats are unavailable or not eligible"
-  const TOAST_ERR_RE = /(unavailable|try again|something went wrong|went wrong|failed|failure|not able|unable to|expired|already (been )?book|session (is )?(expired|invalid)|too many|rate limit|waitlist|not eligible)/i;
+  const TOAST_ERR_RE = /(unavailable|try again|something went wrong|went wrong|failed|failure|not able|unable to|expired|already (been )?book|session (is )?(expired|invalid)|too many|rate limit|waitlist|not eligible|cannot proceed|account status|inactive|freezed)/i;
   let lastErrToast = '';
   let lastToastAlertAt = 0;
 
@@ -1560,12 +1568,35 @@
           watchN = 0;
         }
         log('card text: "' + info.text.slice(0, 90) + '"');
-        await clickEl(info.el, CFG.travelClass + ' class');
+        const href = /^(https?:|\/)/i.test(info.href || '') ? info.href : '';
+        log('class card target: ' + describe(info.el) + ' href=' + (href || '-'));
+        const path0 = location.pathname + location.search;
+        const leftResults = () => (location.pathname + location.search) !== path0 ||
+          currentStage() !== 'RESULTS';
+        await clickEl(info.el, CFG.travelClass + ' class', true);
         if (CFG.dryRun) return true;
-        // Click ke baad stage badalne ka wait (fast poll, max 4s).
-        const moved = await waitFor(() => currentStage() !== 'RESULTS', 4000, 120);
-        const st = currentStage();
-        if (!moved && st === 'RESULTS') {
+        // Click ke baad stage badalne ka wait (fast poll, max 700ms).
+        let moved = await waitFor(leftResults, 700, 100);
+        // v1.8.22: fallback — anchor/child click, phir direct href navigation.
+        if (!moved && info.anchor && info.anchor !== info.el) {
+          log('class card: anchor pe dobara click', 'warn');
+          await clickEl(info.anchor, CFG.travelClass + ' class (anchor)', true);
+          moved = await waitFor(leftResults, 700, 100);
+        }
+        if (!moved && info.anchor) {
+          const child = info.anchor.querySelector('div, span');
+          if (child) {
+            log('class card: inner child click', 'warn');
+            fireClick(child);
+            moved = await waitFor(leftResults, 700, 100);
+          }
+        }
+        if (!moved && href) {
+          log('class card: click se navigate nahi hua — direct href ' + href.slice(0, 140), 'warn');
+          try { location.href = href; } catch (e) { log('direct nav fail: ' + (e && e.message), 'err'); }
+          moved = await waitFor(leftResults, 1500, 100);
+        }
+        if (!moved) {
           log('click ke baad bhi RESULTS — seat gaya, dobara watch', 'warn');
           return false;
         }
