@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Lakshadweep Booking Assistant
 // @namespace    https://lakshadweep.irctc.co.in
-// @version      1.8.23
+// @version      1.8.24
 // @description  Personal-use booking helper: waitlist watcher, saved passengers, first vacant seat, stop at payment.
 // @author       local
 // @match        https://lakshadweep.irctc.co.in/*
@@ -627,10 +627,13 @@
       if (!t || t.length > 320 || !qs.some((x) => t.includes(x))) continue;
       out.push(el);
     }
-    out.sort((a, b) => textOf(a).length - textOf(b).length);
+    out.sort((a, b) => textOf(a).length - textOf(b).length ||
+      (a.tagName === 'A' ? 0 : 1) - (b.tagName === 'A' ? 0 : 1));
     // State parse chhote wrapper se, click ke liye upar chadh ke clickable card pakdo.
     // v1.8.22: site ka class card asli me <a href="/app/trip/cart?..."> hota hai
     // (Next Link) — wrapper/text pe click se React onClick/navigation nahi chalta.
+    // v1.8.24: single-class vessel me wrapper div.grid ka text card jaisa hi hota
+    // hai — tab anchor wrapper ke ANDAR hota hai, isliye neeche bhi dhoondho.
     const pack = (el, state, count, t) => {
       let cur = el;
       let anchor = null;
@@ -646,6 +649,17 @@
           clickable = cur;
         }
         cur = cur.parentElement;
+      }
+      if (!anchor && el.querySelectorAll) {
+        const links = Array.from(el.querySelectorAll('a[href]')).filter((a) => {
+          if (isHidden(a)) return false;
+          const at = norm(textOf(a));
+          return qs.some((x) => at.includes(x));
+        });
+        if (links.length) {
+          links.sort((a, b) => textOf(a).length - textOf(b).length);
+          anchor = links[0];
+        }
       }
       const target = anchor || clickable || el;
       const href = anchor ? String(anchor.getAttribute('href') || '').trim() : '';
