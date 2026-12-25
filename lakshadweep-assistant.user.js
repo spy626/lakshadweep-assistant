@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Lakshadweep Booking Assistant
 // @namespace    https://lakshadweep.irctc.co.in
-// @version      1.8.24
+// @version      1.8.19
 // @description  Personal-use booking helper: waitlist watcher, saved passengers, first vacant seat, stop at payment.
 // @author       local
 // @match        https://lakshadweep.irctc.co.in/*
@@ -305,7 +305,7 @@
     return err || 'unknown click error';
   }
 
-  async function clickEl(el, label, fast) {
+  async function clickEl(el, label) {
     if (!el) { log('missing: ' + label, 'err'); return false; }
     const off = el.disabled || el.getAttribute('aria-disabled') === 'true';
     if (CFG.dryRun) {
@@ -314,7 +314,7 @@
     }
     if (off) { log('disabled hai: ' + label, 'err'); return false; }
     try { el.scrollIntoView({ block: 'center', inline: 'center' }); } catch (e) { /* SVG par nahi hota */ }
-    if (!fast) await humanDelay();
+    await humanDelay();
     const err = fireClick(el);
     if (err) { log('click failed: ' + label + ' [' + describe(el) + '] · ' + err, 'err'); return false; }
     log('clicked → ' + label);
@@ -618,52 +618,28 @@
   // Chhota wrapper pehle — text na mile to parent pe climb hote jao.
   function classCardInfo(name) {
     const q = norm(name);
-    // v1.8.20: HSC vessel ka card "HSC GENERAL" / "HSC" likh sakta hai.
-    const qs = q === 'hsc general' ? [q, 'hsc'] : [q];
     const out = [];
     for (const el of document.querySelectorAll('button, a, [role="button"], li, div, section')) {
       if (isHidden(el)) continue;
       const t = norm(textOf(el));
-      if (!t || t.length > 320 || !qs.some((x) => t.includes(x))) continue;
+      if (!t || t.length > 320 || !t.includes(q)) continue;
       out.push(el);
     }
-    out.sort((a, b) => textOf(a).length - textOf(b).length ||
-      (a.tagName === 'A' ? 0 : 1) - (b.tagName === 'A' ? 0 : 1));
+    out.sort((a, b) => textOf(a).length - textOf(b).length);
     // State parse chhote wrapper se, click ke liye upar chadh ke clickable card pakdo.
-    // v1.8.22: site ka class card asli me <a href="/app/trip/cart?..."> hota hai
-    // (Next Link) — wrapper/text pe click se React onClick/navigation nahi chalta.
-    // v1.8.24: single-class vessel me wrapper div.grid ka text card jaisa hi hota
-    // hai — tab anchor wrapper ke ANDAR hota hai, isliye neeche bhi dhoondho.
     const pack = (el, state, count, t) => {
       let cur = el;
-      let anchor = null;
-      let clickable = null;
-      for (let hop = 0; cur && hop < 7; hop++) {
-        const cls = classOf(cur);
+      for (let hop = 0; cur && hop < 5; hop++) {
+        const cls = String(cur.className || '');
         const st = getComputedStyle(cur);
-        const isAnchor = cur.tagName === 'A' && !!cur.getAttribute('href');
-        if (isAnchor && !anchor) anchor = cur;
-        if (!clickable && (cur.tagName === 'BUTTON' || isAnchor ||
-            cur.getAttribute('role') === 'button' || st.cursor === 'pointer' ||
-            /card|select|option|book|fare|details/i.test(cls))) {
-          clickable = cur;
+        const clickableTag = cur.tagName === 'BUTTON' || cur.tagName === 'A' ||
+          cur.getAttribute('role') === 'button' || st.cursor === 'pointer';
+        if (clickableTag || /card|select|option|book|fare|details/i.test(cls)) {
+          return { el: cur, state, count, text: t };
         }
         cur = cur.parentElement;
       }
-      if (!anchor && el.querySelectorAll) {
-        const links = Array.from(el.querySelectorAll('a[href]')).filter((a) => {
-          if (isHidden(a)) return false;
-          const at = norm(textOf(a));
-          return qs.some((x) => at.includes(x));
-        });
-        if (links.length) {
-          links.sort((a, b) => textOf(a).length - textOf(b).length);
-          anchor = links[0];
-        }
-      }
-      const target = anchor || clickable || el;
-      const href = anchor ? String(anchor.getAttribute('href') || '').trim() : '';
-      return { el: target, anchor, href, state, count, text: t };
+      return { el, state, count, text: t };
     };
     for (const el of out) {
       const t = norm(textOf(el));
@@ -1152,7 +1128,7 @@
   // v1.8.0: waitlist rejections bhi pakdo (video se):
   //   "cannot add 1 waitlist passenger(s). only 0 waitlist seat(s) available."
   //   "one or more selected seats are unavailable or not eligible"
-  const TOAST_ERR_RE = /(unavailable|try again|something went wrong|went wrong|failed|failure|not able|unable to|expired|already (been )?book|session (is )?(expired|invalid)|too many|rate limit|waitlist|not eligible|cannot proceed|account status|inactive|freezed)/i;
+  const TOAST_ERR_RE = /(unavailable|try again|something went wrong|went wrong|failed|failure|not able|unable to|expired|already (been )?book|session (is )?(expired|invalid)|too many|rate limit|waitlist|not eligible)/i;
   let lastErrToast = '';
   let lastToastAlertAt = 0;
 
@@ -1272,10 +1248,9 @@
 
   // Tick ke baad React dialog ko re-render karta hai — tab tak wait karo.
   // Success signal: dialog band, ya "Seat No - -" (number khaali), ya checkbox disabled.
-  // v1.8.21: 50ms poll (pehle 150ms) — assign jaldi detect.
   async function waitForSeatAssign() {
-    for (let i = 0; i < 40; i++) {
-      await sleep(50);
+    for (let i = 0; i < 20; i++) {
+      await sleep(150);
       const d = findDialog();
       if (!d) return true;
       const t = norm(textOf(d));
@@ -1287,15 +1262,8 @@
 
   async function closeDialog(dlg, why) {
     const closeBtn = findButtons('close', dlg)[0] || dlg.querySelector('button');
-    if (closeBtn) await clickEl(closeBtn, 'dialog close' + (why ? ' (' + why + ')' : ''), true);
-    // v1.8.23: dialog band hone (DOM se hatne) ka wait — warna purana dialog
-    // agle loop me phir "already assigned" dikh ke baar-baar close hota tha.
-    if (!(await waitFor(() => !findDialog(), 500, 40))) {
-      const d2 = findDialog();
-      const b2 = d2 && (findButtons('close', d2)[0] || d2.querySelector('button'));
-      if (b2) { fireClick(b2); await waitFor(() => !findDialog(), 400, 40); }
-    }
-    return !findDialog();
+    if (closeBtn) await clickEl(closeBtn, 'dialog close' + (why ? ' (' + why + ')' : ''));
+    await sleep(150);
   }
   // Kai UIs mein onClick naam ke parent div pe hota hai, isliye har level try karte hain.
   function dialogPassengerCandidates(dlg) {
@@ -1329,27 +1297,11 @@
     return out;
   }
 
-  // v1.8.23: payment CTA ka aria-label bhi padho — button ka text "pay & confirm"
-  // hota hai jabki aria-label "Proceed to pay" (pehle sirf text check hota tha).
-  function hasPayCta() {
-    const btns = document.querySelectorAll('button, [role="button"], input[type="submit"], a');
-    for (const el of btns) {
-      if (isHidden(el)) continue;
-      if (el.closest('#' + PREFIX + 'panel') || el.closest('#' + PREFIX + 'bubble') ||
-          el.closest('#' + PREFIX + 'stop') || el.closest('#' + PREFIX + 'notify')) continue;
-      if (el.disabled || el.getAttribute('aria-disabled') === 'true') continue;
-      const txt = norm(textOf(el) || el.value || '');
-      const aria = norm(el.getAttribute('aria-label') || '');
-      if (/proceed to pay|pay now/.test(aria) || /^pay\s*&\s*confirm$/.test(txt)) return el;
-    }
-    return null;
-  }
-
   function currentStage() {
     const t = pageText();
     const path = location.pathname.toLowerCase();
     if (path.includes('payment') || path.includes('/pay') ||
-        findButtons('proceed to pay').length || findButtons('pay now').length || hasPayCta()) return 'PAYMENT';
+        findButtons('proceed to pay').length || findButtons('pay now').length) return 'PAYMENT';
 
     // Passenger pehle: unticked boxes + passenger-list markers.
     // "Travelling Passengers" contact page pe bhi dikhta hai, isliye ADD NEW / counter use karo.
@@ -1361,7 +1313,7 @@
     if (t.includes('contact information') && findButtons('proceed').length) return 'CONTACT';
     if (comboboxes().length >= 2 && findButtons('search').length) return 'SEARCH';
     // WL badge wala card bhi RESULTS hai (video: yellow "WL0" badge).
-    if (/bunk|second class|first class|hsc/.test(t) &&
+    if (/bunk|second class|first class/.test(t) &&
         (t.includes('available') || /\bwl\d+\b/.test(t) || t.includes('waitlist'))) return 'RESULTS';
     // Fallback: results page par route pill + class card dikhe (text pattern miss ho jaye) to bhi RESULTS.
     if (!/contact information|travelling passengers/.test(t)) {
@@ -1389,16 +1341,6 @@
     return '';
   }
 
-  // v1.8.21: CONFIRM ke baad halka outcome check — poora body clone nahi.
-  // CONTACT page pe PROCEED button hota hai aur CONFIRM SEATS gayab.
-  function confirmOutcomeLight() {
-    const path = location.pathname.toLowerCase();
-    if (path.includes('payment') || path.includes('/pay') ||
-        findButtons('proceed to pay').length || findButtons('pay now').length || hasPayCta()) return 'PAYMENT';
-    if (!findConfirmSeatsBtn() && findButtons('proceed').length) return 'CONTACT';
-    return '';
-  }
-
   // Seat selection loop — SEATS handler aur CONFIRM-reject recovery dono
   // isko chalate hain (v1.8.0). assignedLabels = is booking mein already try
   // ki seats — reject ke baad unhe chhod ke agla vacant seat pick hota hai.
@@ -1408,15 +1350,6 @@
     log('select: selected ' + selected + '/' + target + ' (map ✓ = ' + selectedSeatCount() + ')');
     let guard = 0;
     let fails = 0;
-    // v1.8.21: ek round me seat list ek baar scan; DOM badla (re-render/stale
-    // ref) ya click fail hua to turant fresh scan fallback.
-    let seatCache = null;
-    const getSeats = (force) => {
-      if (force || !seatCache || seatCache.some((s) => !s.isConnected)) {
-        seatCache = seatCandidates();
-      }
-      return seatCache;
-    };
 
     while (selected < target && guard++ < 30) {
       // 1) Agar naam-picker dialog khula hai — usme passenger choose karo.
@@ -1452,7 +1385,7 @@
           const cands = dialogPassengerCandidates(dlg);
           if (cands.length) {
             for (const el of cands.slice(0, 6)) {
-              await clickEl(el, 'dialog passenger: ' + norm(textOf(el)).slice(0, 26), true);
+              await clickEl(el, 'dialog passenger: ' + norm(textOf(el)).slice(0, 26));
               if (await waitForSeatAssign()) { assigned = true; break; }
             }
           } else {
@@ -1465,7 +1398,7 @@
           const box = dlg.querySelector('input[type="checkbox"]');
           const lab = box && box.parentElement;
           if (lab && findDialog()) {
-            await clickEl(lab, 'passenger label (last try)', true);
+            await clickEl(lab, 'passenger label (last try)');
             assigned = await waitForSeatAssign();
           }
         }
@@ -1493,23 +1426,13 @@
 
       // 2) Agla vacant seat click karo (pehle try ki seats chhod ke).
       // v1.8.16: center/middle preference — edge/first seats par race zyada hoti hai.
-      const pickVacant = (list) => list.filter(isVacantSeat)
+      let allSeats = seatCandidates();
+      let seats = allSeats.filter(isVacantSeat)
         .filter((s) => !assignedLabels.has(seatLabelOf(s)));
-      let allSeats = getSeats(false);
-      let seats = pickVacant(allSeats);
       if (!seats.length && assignedLabels.size) {
         log('excluded seats bhi khatam — full re-pick', 'warn');
         assignedLabels.clear();
-        seats = pickVacant(allSeats);
-      }
-      if (!seats.length) {
-        // Cache stale ho sakta hai (map/React update) — ek fresh scan.
-        allSeats = getSeats(true);
-        seats = pickVacant(allSeats);
-        if (!seats.length && assignedLabels.size) {
-          assignedLabels.clear();
-          seats = pickVacant(allSeats);
-        }
+        seats = allSeats.filter(isVacantSeat);
       }
       if (!seats.length) {
         log('vacant seats khatam — ' + selected + '/' + target + ' (total=' + allSeats.length + ')', 'err');
@@ -1526,10 +1449,9 @@
       const label = seatLabelOf(s);
       assignedLabels.add(label);
       log('seat try → ' + label + ' (' + selected + '/' + target + ')');
-      const ok = await clickEl(s, 'seat ' + label, true);
+      const ok = await clickEl(s, 'seat ' + label);
       if (!ok) {
         fails++;
-        seatCache = null; // stale ref ho sakta hai — agla try fresh scan
         if (fails >= 3) {
           fatalStop = true;
           log('3 baar click fail — assistant band (Esc dabao)', 'err');
@@ -1537,9 +1459,8 @@
           return selected;
         }
       } else fails = 0;
-      // Dialog ya seat-count change ka fast wait (v1.8.21: 50ms poll).
-      const moved = await waitFor(() => !!findDialog() || selectedSeatCount() > selected, 1200, 50);
-      if (!moved) seatCache = null; // click ka asar nahi — fresh scan fallback
+      // Dialog ya seat-count change ka fast wait.
+      await waitFor(() => !!findDialog() || selectedSeatCount() > selected, 1200, 80);
     }
 
     return Math.max(selected, (seatCounter() || { selected: 0 }).selected, selectedSeatCount());
@@ -1605,35 +1526,12 @@
           watchN = 0;
         }
         log('card text: "' + info.text.slice(0, 90) + '"');
-        const href = /^(https?:|\/)/i.test(info.href || '') ? info.href : '';
-        log('class card target: ' + describe(info.el) + ' href=' + (href || '-'));
-        const path0 = location.pathname + location.search;
-        const leftResults = () => (location.pathname + location.search) !== path0 ||
-          currentStage() !== 'RESULTS';
-        await clickEl(info.el, CFG.travelClass + ' class', true);
+        await clickEl(info.el, CFG.travelClass + ' class');
         if (CFG.dryRun) return true;
-        // Click ke baad stage badalne ka wait (fast poll, max 700ms).
-        let moved = await waitFor(leftResults, 700, 100);
-        // v1.8.22: fallback — anchor/child click, phir direct href navigation.
-        if (!moved && info.anchor && info.anchor !== info.el) {
-          log('class card: anchor pe dobara click', 'warn');
-          await clickEl(info.anchor, CFG.travelClass + ' class (anchor)', true);
-          moved = await waitFor(leftResults, 700, 100);
-        }
-        if (!moved && info.anchor) {
-          const child = info.anchor.querySelector('div, span');
-          if (child) {
-            log('class card: inner child click', 'warn');
-            fireClick(child);
-            moved = await waitFor(leftResults, 700, 100);
-          }
-        }
-        if (!moved && href) {
-          log('class card: click se navigate nahi hua — direct href ' + href.slice(0, 140), 'warn');
-          try { location.href = href; } catch (e) { log('direct nav fail: ' + (e && e.message), 'err'); }
-          moved = await waitFor(leftResults, 1500, 100);
-        }
-        if (!moved) {
+        // Click ke baad stage badalne ka wait (fast poll, max 4s).
+        const moved = await waitFor(() => currentStage() !== 'RESULTS', 4000, 120);
+        const st = currentStage();
+        if (!moved && st === 'RESULTS') {
           log('click ke baad bhi RESULTS — seat gaya, dobara watch', 'warn');
           return false;
         }
@@ -1806,12 +1704,13 @@
           return false;
         }
 
-        await clickEl(btn, 'CONFIRM SEATS', true);
+        await humanDelay();
+        await clickEl(btn, 'CONFIRM SEATS');
 
         let fail = '';
-        for (let i = 0; i < 50; i++) {
-          await sleep(100);
-          const st = confirmOutcomeLight();
+        for (let i = 0; i < 24; i++) {
+          await sleep(250);
+          const st = currentStage();
           if (st === 'CONTACT' || st === 'PAYMENT') { log('CONFIRM SEATS ✓ → ' + st); return true; }
           fail = logErrorToast();
           if (fail) break;
@@ -1837,7 +1736,7 @@
       // Verify (v1.8.2): asli payment hold timer dikhe tabhi stop banner —
       // PROCEED reject pe bhi pehle jaisa galat "payment ready" nahi dikhega.
       const paymentReady = () => {
-        if (currentStage() === 'PAYMENT' || hasPayCta()) return true;
+        if (currentStage() === 'PAYMENT') return true;
         return /seats? (?:are )?safe for\s*\d|reserved for the next\s*\d/.test(pageText());
       };
       for (let attempt = 1; attempt <= 3; attempt++) {
@@ -2117,7 +2016,7 @@
     '<label>To</label><select id="' + PREFIX + 'to">' + portOptions(norm(CFG.to)) + '</select>' +
     '<div class="row"><div><label>Date (DD/MM/YYYY)</label><input type="text" id="' + PREFIX + 'date"></div>' +
     '<div><label>Class</label><select id="' + PREFIX + 'cls">' +
-      '<option>BUNK</option><option>SECOND CLASS</option><option>FIRST CLASS</option><option>HSC GENERAL</option></select></div></div>' +
+      '<option>BUNK</option><option>SECOND CLASS</option><option>FIRST CLASS</option></select></div></div>' +
     '<label>Passengers (comma names, blank = first)</label><input type="text" id="' + PREFIX + 'pax" placeholder="chhod do to pehla"> ' +
     '<div class="toggles"><button id="' + PREFIX + 'arm">ARM</button><button id="' + PREFIX + 'dry">DRY RUN</button></div>' +
     '<div class="actions"><button id="' + PREFIX + 'paxonly">Pax only</button><button id="' + PREFIX + 'fill">Fill only</button></div>' +
