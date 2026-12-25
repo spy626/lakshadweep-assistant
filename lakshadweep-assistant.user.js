@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Lakshadweep Booking Assistant
 // @namespace    https://lakshadweep.irctc.co.in
-// @version      1.8.19
+// @version      1.8.20
 // @description  Personal-use booking helper: waitlist watcher, saved passengers, first vacant seat, stop at payment.
 // @author       local
 // @match        https://lakshadweep.irctc.co.in/*
@@ -618,28 +618,49 @@
   // Chhota wrapper pehle — text na mile to parent pe climb hote jao.
   function classCardInfo(name) {
     const q = norm(name);
+    // HSC vessel ka card "HSC GENERAL" / "HSC" likh sakta hai.
+    const qs = q === 'hsc general' ? [q, 'hsc'] : [q];
     const out = [];
     for (const el of document.querySelectorAll('button, a, [role="button"], li, div, section')) {
       if (isHidden(el)) continue;
       const t = norm(textOf(el));
-      if (!t || t.length > 320 || !t.includes(q)) continue;
+      if (!t || t.length > 320 || !qs.some((x) => t.includes(x))) continue;
       out.push(el);
     }
-    out.sort((a, b) => textOf(a).length - textOf(b).length);
-    // State parse chhote wrapper se, click ke liye upar chadh ke clickable card pakdo.
+    out.sort((a, b) => textOf(a).length - textOf(b).length ||
+      (a.tagName === 'A' ? 0 : 1) - (b.tagName === 'A' ? 0 : 1));
+    // State parse chhote wrapper se, click ke liye asli clickable card pakdo.
+    // Single-class vessel me wrapper div.grid ka text card jaisa hi hota hai —
+    // tab anchor wrapper ke ANDAR hota hai, isliye neeche bhi dhoondho.
     const pack = (el, state, count, t) => {
       let cur = el;
-      for (let hop = 0; cur && hop < 5; hop++) {
-        const cls = String(cur.className || '');
+      let anchor = null;
+      let clickable = null;
+      for (let hop = 0; cur && hop < 7; hop++) {
+        const cls = classOf(cur);
         const st = getComputedStyle(cur);
-        const clickableTag = cur.tagName === 'BUTTON' || cur.tagName === 'A' ||
-          cur.getAttribute('role') === 'button' || st.cursor === 'pointer';
-        if (clickableTag || /card|select|option|book|fare|details/i.test(cls)) {
-          return { el: cur, state, count, text: t };
+        const isAnchor = cur.tagName === 'A' && !!cur.getAttribute('href');
+        if (isAnchor && !anchor) anchor = cur;
+        if (!clickable && (cur.tagName === 'BUTTON' || isAnchor ||
+            cur.getAttribute('role') === 'button' || st.cursor === 'pointer' ||
+            /card|select|option|book|fare|details/i.test(cls))) {
+          clickable = cur;
         }
         cur = cur.parentElement;
       }
-      return { el, state, count, text: t };
+      if (!anchor && el.querySelectorAll) {
+        const links = Array.from(el.querySelectorAll('a[href]')).filter((a) => {
+          if (isHidden(a)) return false;
+          const at = norm(textOf(a));
+          return qs.some((x) => at.includes(x));
+        });
+        if (links.length) {
+          links.sort((a, b) => textOf(a).length - textOf(b).length);
+          anchor = links[0];
+        }
+      }
+      const target = anchor || clickable || el;
+      return { el: target, state, count, text: t };
     };
     for (const el of out) {
       const t = norm(textOf(el));
@@ -1313,7 +1334,7 @@
     if (t.includes('contact information') && findButtons('proceed').length) return 'CONTACT';
     if (comboboxes().length >= 2 && findButtons('search').length) return 'SEARCH';
     // WL badge wala card bhi RESULTS hai (video: yellow "WL0" badge).
-    if (/bunk|second class|first class/.test(t) &&
+    if (/bunk|second class|first class|hsc/.test(t) &&
         (t.includes('available') || /\bwl\d+\b/.test(t) || t.includes('waitlist'))) return 'RESULTS';
     // Fallback: results page par route pill + class card dikhe (text pattern miss ho jaye) to bhi RESULTS.
     if (!/contact information|travelling passengers/.test(t)) {
@@ -2016,7 +2037,7 @@
     '<label>To</label><select id="' + PREFIX + 'to">' + portOptions(norm(CFG.to)) + '</select>' +
     '<div class="row"><div><label>Date (DD/MM/YYYY)</label><input type="text" id="' + PREFIX + 'date"></div>' +
     '<div><label>Class</label><select id="' + PREFIX + 'cls">' +
-      '<option>BUNK</option><option>SECOND CLASS</option><option>FIRST CLASS</option></select></div></div>' +
+      '<option>BUNK</option><option>SECOND CLASS</option><option>FIRST CLASS</option><option>HSC GENERAL</option></select></div></div>' +
     '<label>Passengers (comma names, blank = first)</label><input type="text" id="' + PREFIX + 'pax" placeholder="chhod do to pehla"> ' +
     '<div class="toggles"><button id="' + PREFIX + 'arm">ARM</button><button id="' + PREFIX + 'dry">DRY RUN</button></div>' +
     '<div class="actions"><button id="' + PREFIX + 'paxonly">Pax only</button><button id="' + PREFIX + 'fill">Fill only</button></div>' +
