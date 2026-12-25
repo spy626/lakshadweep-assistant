@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Lakshadweep Booking Assistant
 // @namespace    https://lakshadweep.irctc.co.in
-// @version      1.8.20
+// @version      1.8.21
 // @description  Personal-use booking helper: waitlist watcher, saved passengers, first vacant seat, stop at payment.
 // @author       local
 // @match        https://lakshadweep.irctc.co.in/*
@@ -2095,6 +2095,220 @@
     } catch (e) { /* ignore */ }
   }
 
+  /* --- v1.8.21: diagnostic network spy (read-only) ------------------- *
+   * Sirf site ke apne /api/v1/voyage-route + /api/v1/booking responses
+   * padh ke log karta hai — koi extra request nahi, request/response
+   * chhedta nahi. "bookings are currently unavailable" ka asli server
+   * response / payload diff / x-token timing pakadne ke liye.
+   * ------------------------------------------------------------------ */
+  const NET_RE = /\/api\/v1\/(voyage-route|booking)(?:[/?]|$)/;
+  let netTokenSeen = '';
+  try { netTokenSeen = sessionStorage.getItem('x-token') || ''; } catch (e) { /* ignore */ }
+
+  function netMask(v) {
+    const s = String(v || '');
+    return s ? '…' + s.slice(-6) + '#' + s.length : '(none)';
+  }
+
+  // Site ke useRequest jaisa hi decrypt (encrypted response readable banane ke liye).
+  function netDecode(raw) {
+    if (raw == null || raw === '') return null;
+    let j = raw;
+    if (typeof raw === 'string') {
+      try { j = JSON.parse(raw); } catch (e) { return raw; }
+    }
+    try {
+      if (j && j.isEncrypted && typeof j.data === 'string') {
+        const t = '0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ';
+        const d = j.data;
+        const off = t.indexOf(d[0]) - 25;
+        const bin = atob(d.slice(1, off + 1) + d.slice(2 * off + 1));
+        const s = bin.indexOf('{');
+        return JSON.parse(s >= 0 ? bin.slice(s) : bin);
+      }
+    } catch (e) { /* decode fail → raw hi dikhao */ }
+    return j;
+  }
+
+  function netShort(v, max) {
+    let s;
+    try { s = typeof v === 'string' ? v : JSON.stringify(v); } catch (e) { s = String(v); }
+    s = String(s == null ? '' : s).replace(/\s+/g, ' ');
+    return s.length > max ? s.slice(0, max) + '…' : s;
+  }
+
+  function netReqInfo(url, body) {
+    const bits = [];
+    let obj = body;
+    if (typeof obj === 'string') { try { obj = JSON.parse(obj); } catch (e) { /* raw */ } }
+    if (obj && typeof obj === 'object') {
+      if (Array.isArray(obj.passengerAndShipSeatDetails)) {
+        bits.push('routeIds=' + JSON.stringify(obj.routeIds) + ' class=' + obj.seatClass +
+          ' type=' + obj.bookingType + '/' + obj.bookingSource);
+        bits.push('fp=' + (obj.fingerprint ? 'yes' : 'MISSING'));
+        bits.push('pax=[' + obj.passengerAndShipSeatDetails.map((d) => {
+          let x = (d.passengerId != null ? 'id' + d.passengerId : 'id-') + ':' + (d.shipSeatId || 'noseat');
+          if (d.waitlistPreference) x += ':WL';
+          if (d.waitlistPriority != null) x += ':wp' + d.waitlistPriority;
+          if (d.position != null) x += ':pos' + d.position;
+          return x;
+        }).join(', ') + ']');
+        if (obj.permitApplicationNo) bits.push('permit=' + obj.permitApplicationNo);
+      } else if (obj.bookingId || obj.contactInfo) {
+        bits.push('bookingId=' + (obj.bookingId || '?'));
+        if (obj.contactInfo) {
+          bits.push('contact=' + (obj.contactInfo.name ? 'Y' : 'N') + '/' +
+            (obj.contactInfo.email ? 'Y' : 'N') + '/' + (obj.contactInfo.mobileNumber ? 'Y' : 'N'));
+        }
+        if (obj.paymentDetails) bits.push('pay=' + (obj.paymentDetails.paymentMode || '-'));
+        bits.push('allConfirmed=' + String(obj.bookOnlyIfAllConfirmed));
+      } else {
+        bits.push('body=' + netShort(obj, 180));
+      }
+    } else if (body != null && body !== '') {
+      bits.push('body=' + netShort(body, 140));
+    }
+    return bits.join(' ');
+  }
+
+  function netResInfo(url, status, raw, headers) {
+    const bits = [];
+    const xt = (headers && (headers['x-token'] || headers['X-Token'])) || '';
+    if (xt) {
+      const changed = xt !== netTokenSeen;
+      netTokenSeen = xt;
+      bits.push('x-token=' + netMask(xt) + (changed ? '(new)' : '(same)'));
+    }
+    const dec = netDecode(raw);
+    return { bits, dec, xt };
+  }
+
+  function netLog(method, url, body, xtReq, status, raw, resHeaders, ms) {
+    try {
+      if (!NET_RE.test(String(url || ''))) return;
+      const path = String(url || '').replace(/^https?:\/\/[^/]+/i, '');
+      const info = netResInfo(url, status, raw, resHeaders);
+      const ok = status >= 200 && status < 300 && !(info.dec && info.dec.error);
+      // Calendar availability ka har-refresh success noise hai — sirf error log karo.
+      if (ok && /calendar-availability/.test(path)) return;
+      const out = ['NET', method, path.slice(0, 170), '→', String(status), Math.round(ms) + 'ms'];
+      const req = netReqInfo(url, body);
+      if (req) out.push('req{' + req + '}');
+      if (xtReq) out.push('hdr.x-token=' + netMask(xtReq));
+      if (info.bits.length) out.push(info.bits.join(' '));
+      const dec = info.dec;
+      if (ok) {
+        if (dec && typeof dec === 'object') {
+          if (/\/seats\/layout/.test(path)) {
+            let js = '';
+            try { js = JSON.stringify(dec); } catch (e) { /* ignore */ }
+            const av = (js.match(/"status":"AVAILABLE"/g) || []).length;
+            const m = js.match(/"totalNonPwdAvailableSeatCount":(\d+)[^}]*"totalPwdAvailableSeatCount":(\d+)/);
+            out.push('ok availSeats=' + av + (m ? ' nonPwd=' + m[1] + ' pwd=' + m[2] : ''));
+          } else if (/\/v1\/booking/.test(path)) {
+            out.push('ok ' + netShort(dec, 600));
+          } else {
+            out.push('ok');
+          }
+        }
+      } else if (dec && typeof dec === 'object' && dec.error) {
+        out.push('ERR ' + netShort(dec.error, 500));
+      } else {
+        out.push('ERR raw=' + netShort(dec != null ? dec : raw, 320));
+      }
+      // Response headers me trace/request id ho to alag line me (masked nahi — debugging ke liye).
+      const hk = Object.keys(resHeaders || {}).filter((k) => /trace|request-id|ray|server|date|content-type/i.test(k));
+      if (!ok && hk.length) out.push('rh{' + hk.map((k) => k + '=' + String(resHeaders[k]).slice(0, 60)).join('; ') + '}');
+      log(out.join(' '), ok ? '' : 'err');
+    } catch (e) { /* spy kabhi booking flow na tode */ }
+  }
+
+  function installNetSpy() {
+    if (window.__lkpNetSpy) return;
+    window.__lkpNetSpy = true;
+    if (typeof window.fetch === 'function') {
+      const origFetch = window.fetch;
+      window.fetch = function (input, init) {
+        const url = typeof input === 'string' ? input : (input && input.url) || '';
+        const method = String((init && init.method) || (input && input.method) || 'GET').toUpperCase();
+        let body = init && init.body;
+        let xt = '';
+        try {
+          const hs = (init && init.headers) || (input && input.headers);
+          if (hs) {
+            if (typeof hs.forEach === 'function' && !Array.isArray(hs)) {
+              hs.forEach((v, k) => { if (/^x-token$/i.test(k)) xt = v; });
+            } else if (Array.isArray(hs)) {
+              hs.forEach((h) => { if (h && /^x-token$/i.test(h[0])) xt = h[1]; });
+            } else {
+              Object.keys(hs).forEach((k) => { if (/^x-token$/i.test(k)) xt = hs[k]; });
+            }
+          }
+        } catch (e) { /* ignore */ }
+        const watched = NET_RE.test(String(url || ''));
+        const t0 = performance.now();
+        const p = origFetch.apply(this, arguments);
+        if (watched) {
+          p.then((res) => {
+            try {
+              const h = {};
+              res.headers.forEach((v, k) => { h[String(k).toLowerCase()] = v; });
+              res.clone().text().then(
+                (txt) => netLog(method, url, body, xt, res.status, txt, h, performance.now() - t0),
+                () => netLog(method, url, body, xt, res.status, '', h, performance.now() - t0)
+              );
+            } catch (e) { /* ignore */ }
+          }, () => {
+            netLog(method, url, body, xt, 0, 'network error', {}, performance.now() - t0);
+          });
+        }
+        return p;
+      };
+    }
+    if (typeof XMLHttpRequest !== 'undefined') {
+      const XP = XMLHttpRequest.prototype;
+      const origOpen = XP.open;
+      const origSend = XP.send;
+      const origSet = XP.setRequestHeader;
+      XP.open = function (method, url) {
+        this.__lkpNet = { method: String(method || 'GET').toUpperCase(), url: String(url || ''), xt: '', body: null };
+        return origOpen.apply(this, arguments);
+      };
+      XP.setRequestHeader = function (name, value) {
+        try { if (this.__lkpNet && /^x-token$/i.test(String(name))) this.__lkpNet.xt = value; } catch (e) { /* ignore */ }
+        return origSet.apply(this, arguments);
+      };
+      XP.send = function (body) {
+        const meta = this.__lkpNet;
+        if (meta) meta.body = body;
+        if (meta && NET_RE.test(meta.url)) {
+          const t0 = performance.now();
+          let done = false;
+          this.addEventListener('loadend', () => {
+            if (done) return;
+            done = true;
+            try {
+              let raw = '';
+              try {
+                if (!this.responseType || this.responseType === 'text') raw = this.responseText;
+                else if (this.responseType === 'json') raw = JSON.stringify(this.response);
+              } catch (e) { /* ignore */ }
+              const h = {};
+              try {
+                String(this.getAllResponseHeaders() || '').split(/\r?\n/).forEach((ln) => {
+                  const i = ln.indexOf(':');
+                  if (i > 0) h[ln.slice(0, i).trim().toLowerCase()] = ln.slice(i + 1).trim();
+                });
+              } catch (e) { /* ignore */ }
+              netLog(meta.method, meta.url, meta.body, meta.xt, this.status, raw, h, performance.now() - t0);
+            } catch (e) { /* ignore */ }
+          });
+        }
+        return origSend.apply(this, arguments);
+      };
+    }
+  }
+
   // Debug: page pe jo bhi visible inputs/buttons hain unki detail log karo.
   // Isse selectors fix karne mein help milti hai.
   function debugDump() {
@@ -2417,6 +2631,7 @@
 
   syncUI();
   restoreLog();
+  installNetSpy();
   try {
     reloadReason = sessionStorage.getItem('lkp_reload_reason') || '';
     if (reloadReason) sessionStorage.removeItem('lkp_reload_reason');
